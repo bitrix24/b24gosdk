@@ -1,0 +1,105 @@
+# Bitrix24 Go SDK (b24gosdk)
+
+SDK для работы с Bitrix24 REST API на Go. Поддерживает вебхуки, OAuth и сценарии разработки приложений.
+
+## Установка
+
+SDK доступен как пакет:
+
+```go
+import b24 "github.com/bitrix24/b24gosdk"
+```
+
+## Быстрый старт (вебхук)
+
+```go
+client := b24.NewClient(webhookURL)
+res, err := client.CRM().Deal().Add(ctx, map[string]any{
+	"fields": map[string]any{"TITLE": "New Deal"},
+})
+```
+
+## OAuth (приложения)
+
+```go
+import (
+	"github.com/bitrix24/b24gosdk"
+	"github.com/bitrix24/b24gosdk/oauth"
+)
+
+oauthClient := oauth.NewClient(clientID, clientSecret)
+resp, err := oauthClient.ExchangeCode(ctx, code)
+client := b24gosdk.NewOAuthClient(resp.ClientEndpoint, resp.AccessToken)
+```
+
+### Обновление токенов
+
+```go
+resp, err := oauthClient.RefreshToken(ctx, refreshToken)
+client.SetAccessToken(resp.AccessToken)
+```
+
+## Структура SDK
+
+- `Client` — точка входа.
+- `Core()` — универсальный низкоуровневый вызов REST методов.
+- Скоупы и сервисы: `CRM()`, `Catalog()`, `Calendar()`, `Booking()`, `Bizproc()`, `Biconnector()`, `AI()`, `User()`, `App()`.
+
+Пример вызова:
+
+```go
+res, err := client.Calendar().Event().Add(ctx, params)
+```
+
+## Универсальный вызов
+
+Для методов без обёртки:
+
+```go
+res, err := client.Core().CallJSON(ctx, "crm.deal.list", params)
+```
+
+Для загрузки файлов:
+
+```go
+res, err := client.Core().CallMultipart(ctx, "bizproc.workflow.template.add", params, files)
+```
+
+## События установки/удаления приложения
+
+```go
+installEvt, err := b24gosdk.ParseOnAppInstall(payload)
+uninstallEvt, err := b24gosdk.ParseOnAppUninstall(payload)
+```
+
+Из `installEvt.Auth.ApplicationToken` нужно сохранить `application_token`.
+
+## installFinish
+
+`installFinish` вызывается со страницы установки приложения через фронтенд (BX24 JS). В SDK доступен метод:
+
+```go
+_, err := client.App().InstallFinish(ctx, nil)
+```
+
+Используйте его только если сценарий действительно требует серверного вызова. В стандартных сценариях метод вызывается во фронтенде.
+
+## Добавление новых методов
+
+- Добавьте метод в `methods.list`.
+- Запустите генератор:
+
+```bash
+go run ./cmd/sdkgen
+```
+
+## Генерация обёрток
+
+Генератор берёт методы из:
+- `methods.list`
+
+## Именование
+
+Сервис = все сегменты после скоупа, кроме последнего. Метод = последний сегмент. Пример:
+
+`booking.v1.resource.slots.list` → `client.Booking().V1ResourceSlots().List(...)`
