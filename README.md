@@ -67,12 +67,49 @@ res, err := client.Core().CallMultipart(ctx, "bizproc.workflow.template.add", pa
 
 ## События установки/удаления приложения
 
+Битрикс24 присылает события POST-запросом в формате `application/x-www-form-urlencoded`.
+Разбор — прямо из `*http.Request`:
+
 ```go
-installEvt, err := b24gosdk.ParseOnAppInstall(payload)
-uninstallEvt, err := b24gosdk.ParseOnAppUninstall(payload)
+func handler(w http.ResponseWriter, r *http.Request) {
+	evt, err := b24gosdk.ParseOnAppInstallRequest(r)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// Сохранить для дальнейшей работы: access_token, refresh_token,
+	// client_endpoint, member_id и application_token.
+}
 ```
 
-Из `installEvt.Auth.ApplicationToken` нужно сохранить `application_token`.
+Для удаления — `ParseOnAppUninstallRequest`. Если payload уже сохранён как JSON,
+есть `ParseOnAppInstall` / `ParseOnAppUninstall`.
+
+Входящие события нужно проверять по `application_token`, сохранённому при установке:
+
+```go
+if !evt.Auth.VerifyApplicationToken(savedToken) {
+	http.Error(w, "forbidden", http.StatusForbidden)
+	return
+}
+```
+
+## Приложение в интерфейсе Битрикс24
+
+При открытии страницы приложения (и на странице установки) Битрикс24 передаёт
+авторизационные данные POST-запросом:
+
+```go
+req, err := b24gosdk.ParseAppRequest(r)
+if err != nil {
+	http.Error(w, "bad request", http.StatusBadRequest)
+	return
+}
+client, err := b24gosdk.NewClientFromAppRequest(req)
+```
+
+`req.AuthID` — access-токен, `req.RefreshID` — refresh-токен; чтобы работать с REST
+дольше часа, сохраните оба.
 
 ## installFinish
 

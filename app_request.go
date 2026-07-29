@@ -1,0 +1,117 @@
+package b24gosdk
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+)
+
+// AppRequest contains POST data Bitrix24 sends to an application page: both to
+// the regular app page and to the installation page shown during setup.
+//
+// All values are strings, as delivered in the form body. AuthID is the access
+// token, RefreshID is the refresh token — store both to keep working with REST
+// after the access token expires.
+type AppRequest struct {
+	Domain      string // DOMAIN: portal domain, host or host:port
+	Protocol    string // PROTOCOL: "0" for http, "1" for https
+	Lang        string // LANG
+	AppSID      string // APP_SID
+	AuthID      string // AUTH_ID: access token
+	AuthExpires string // AUTH_EXPIRES: access token lifetime in seconds
+	RefreshID   string // REFRESH_ID: refresh token
+	MemberID    string // member_id
+	Status      string // status
+}
+
+// ParseAppRequest parses application POST data from an incoming HTTP request.
+//
+// Only the request body is read, limited to 1 MiB; query string parameters are
+// ignored, because auth tokens must not travel in URLs.
+func ParseAppRequest(r *http.Request) (*AppRequest, error) {
+	values, err := postFormValues(r)
+	if err != nil {
+		return nil, fmt.Errorf("b24gosdk: parse app request: %w", err)
+	}
+	return ParseAppRequestForm(values)
+}
+
+// ParseAppRequestForm parses application POST data from form values.
+//
+// DOMAIN and AUTH_ID are required: without them no REST client can be built.
+// DOMAIN is additionally checked to be a plain host, so that a forged request
+// cannot turn it into an arbitrary URL.
+func ParseAppRequestForm(values url.Values) (*AppRequest, error) {
+	req := &AppRequest{
+		Domain:      values.Get("DOMAIN"),
+		Protocol:    values.Get("PROTOCOL"),
+		Lang:        values.Get("LANG"),
+		AppSID:      values.Get("APP_SID"),
+		AuthID:      values.Get("AUTH_ID"),
+		AuthExpires: values.Get("AUTH_EXPIRES"),
+		RefreshID:   values.Get("REFRESH_ID"),
+		MemberID:    values.Get("member_id"),
+		Status:      values.Get("status"),
+	}
+
+	if req.Domain == "" {
+		return nil, fmt.Errorf("b24gosdk: parse app request: DOMAIN is missing")
+	}
+	if !isPortalHost(req.Domain) {
+		return nil, fmt.Errorf("b24gosdk: parse app request: DOMAIN is not a valid host")
+	}
+	if req.AuthID == "" {
+		return nil, fmt.Errorf("b24gosdk: parse app request: AUTH_ID is missing")
+	}
+	return req, nil
+}
+
+// ClientEndpoint returns the REST endpoint of the portal the request came from.
+//
+// The scheme is always https: REST requires it, and a plain http call is
+// rejected by Bitrix24 with INVALID_REQUEST. The PROTOCOL field is therefore
+// parsed and kept for reference, but does not affect the endpoint.
+func (r *AppRequest) ClientEndpoint() string {
+	if r == nil || !isPortalHost(r.Domain) {
+		return ""
+	}
+	return "https://" + r.Domain + "/rest/"
+}
+
+// NewClientFromAppRequest creates a client authorized by the access token of an
+// application request.
+//
+// Note that the access token lives about an hour. For long running work store
+// AuthID and RefreshID and renew the token when it expires.
+func NewClientFromAppRequest(req *AppRequest, opts ...Option) (*Client, error) {
+	if req == nil {
+		return nil, fmt.Errorf("b24gosdk: new client from app request: nil request")
+	}
+	endpoint := req.ClientEndpoint()
+	if endpoint == "" {
+		return nil, fmt.Errorf("b24gosdk: new client from app request: invalid DOMAIN")
+	}
+	if req.AuthID == "" {
+		return nil, fmt.Errorf("b24gosdk: new client from app request: empty AUTH_ID")
+	}
+	return NewOAuthClient(endpoint, req.AuthID, opts...), nil
+}
+
+// isPortalHost reports whether domain looks like a bare host or host:port.
+// It rejects anything that could change the shape of the built URL, such as
+// slashes, spaces, credentials or query separators.
+func isPortalHost(domain string) bool {
+	if domain == "" || len(domain) > 253 {
+		return false
+	}
+	for i := 0; i < len(domain); i++ {
+		c := domain[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '-', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
