@@ -65,6 +65,26 @@ res, err := client.Core().CallJSON(ctx, "crm.deal.list", params)
 res, err := client.Core().CallMultipart(ctx, "bizproc.workflow.template.add", params, files)
 ```
 
+### Списки и постраничный вывод
+
+`CallJSON` возвращает только `result`. Если нужны служебные поля ответа —
+`Call`: в `Total` приходит общее число записей, в `Next` — смещение следующей
+страницы (`nil`, когда данные закончились).
+
+```go
+res, err := client.Core().Call(ctx, "crm.deal.list", map[string]any{"start": 0})
+if err != nil {
+	return err
+}
+// res.Result — данные, res.Total — сколько всего, res.Next — следующий start.
+for res.Next != nil {
+	res, err = client.Core().Call(ctx, "crm.deal.list", map[string]any{"start": *res.Next})
+	if err != nil {
+		return err
+	}
+}
+```
+
 ## События установки/удаления приложения
 
 Битрикс24 присылает события POST-запросом в формате `application/x-www-form-urlencoded`.

@@ -175,36 +175,196 @@ func TestCallJSONRetryMechanism(t *testing.T) {
 	}
 }
 
-// TestCallJSONRateLimit503NoRetry pins down CURRENT behavior: a real portal
-// sends QUERY_LIMIT_EXCEEDED with HTTP 503, but the error code is parsed only
-// for 2xx responses, so no retry happens and APIError.Code stays empty.
-// This is scheduled to be fixed (plan stage 4); update this test then.
-func TestCallJSONRateLimit503NoRetry(t *testing.T) {
+// TestCallJSONRateLimitRetriesOn503 covers how a real portal reports a rate
+// limit: QUERY_LIMIT_EXCEEDED with HTTP 503. The code must be read from the
+// body of a non-2xx response, otherwise the retry never triggers.
+func TestCallJSONRateLimitRetriesOn503(t *testing.T) {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"QUERY_LIMIT_EXCEEDED","error_description":"Too many requests"}`))
+		if attempts.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"QUERY_LIMIT_EXCEEDED","error_description":"Too many requests"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"result":"ok"}`))
 	}))
 	defer srv.Close()
 
 	c := NewClient(srv.URL)
 	c.Retry = fastRetry(4)
 
+	res, err := c.CallJSON(context.Background(), "user.current", nil)
+	if err != nil {
+		t.Fatalf("CallJSON: %v", err)
+	}
+	if string(res) != `"ok"` {
+		t.Errorf("result = %s, want \"ok\"", res)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Errorf("attempts = %d, want 3", got)
+	}
+}
+
+// TestCallJSONExpiredTokenCode makes sure the code of a 401 response is visible:
+// token auto-renewal depends on recognizing expired_token.
+func TestCallJSONExpiredTokenCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"expired_token","error_description":"The access token provided has expired"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	c.Retry = fastRetry(2)
+
 	_, err := c.CallJSON(context.Background(), "user.current", nil)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *APIError", err)
 	}
-	if apiErr.Code != "" {
-		t.Errorf("Code = %q, current behavior keeps it empty for non-2xx", apiErr.Code)
+	if apiErr.Code != "expired_token" {
+		t.Errorf("Code = %q, want expired_token", apiErr.Code)
 	}
-	if apiErr.HTTPStatus != http.StatusServiceUnavailable {
-		t.Errorf("HTTPStatus = %d, want 503", apiErr.HTTPStatus)
+	if apiErr.HTTPStatus != http.StatusUnauthorized {
+		t.Errorf("HTTPStatus = %d, want 401", apiErr.HTTPStatus)
 	}
-	if got := attempts.Load(); got != 1 {
-		t.Errorf("attempts = %d, current behavior does not retry non-2xx", got)
+}
+
+func TestCallReturnsMetadata(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantNext  *int
+		wantTotal *int
+	}{
+		{"numbers", `{"result":[],"next":50,"total":250}`, intPtr(50), intPtr(250)},
+		{"absent", `{"result":[]}`, nil, nil},
+		{"zero total", `{"result":[],"total":0}`, nil, intPtr(0)},
+		// Metadata of an unexpected shape must not fail the call.
+		{"strings tolerated", `{"result":[],"next":"50","total":"250"}`, intPtr(50), intPtr(250)},
+		{"garbage ignored", `{"result":[],"next":{"x":1},"total":true}`, nil, nil},
 	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+
+			resp, err := NewClient(srv.URL).Call(context.Background(), "crm.deal.list", nil)
+			if err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+			if !equalIntPtr(resp.Next, tt.wantNext) {
+				t.Errorf("Next = %v, want %v", resp.Next, tt.wantNext)
+			}
+			if !equalIntPtr(resp.Total, tt.wantTotal) {
+				t.Errorf("Total = %v, want %v", resp.Total, tt.wantTotal)
+			}
+		})
+	}
+}
+
+func TestCallReturnsTimeBlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"result":1,"time":{"duration":0.055}}`))
+	}))
+	defer srv.Close()
+
+	resp, err := NewClient(srv.URL).Call(context.Background(), "user.current", nil)
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if !strings.Contains(string(resp.Time), "duration") {
+		t.Errorf("Time = %s, want the raw time block", resp.Time)
+	}
+}
+
+// TestRetryPauseIsCancelable checks that a cancelled context ends the wait
+// immediately instead of sleeping through it.
+func TestRetryPauseIsCancelable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"QUERY_LIMIT_EXCEEDED","error_description":"Too many requests"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	c.Retry = RetryConfig{MaxAttempts: 5, BaseDelay: 10 * time.Second, MaxDelay: 10 * time.Second}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err := c.CallJSON(ctx, "user.current", nil)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	// A generous bound: the point is that we do not wait out the 10s delay.
+	if elapsed > 5*time.Second {
+		t.Errorf("elapsed = %v, want the wait to end on cancel", elapsed)
+	}
+}
+
+// TestTransportErrorHidesWebhookSecret guards the rule that secrets never reach
+// error messages: the webhook code is part of the request URL.
+func TestTransportErrorHidesWebhookSecret(t *testing.T) {
+	const secret = "8g9l071eismy9q2l"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	base := srv.URL + "/rest/1/" + secret + "/"
+	srv.Close() // nothing is listening any more, so the request fails
+
+	c := NewClient(base)
+	c.Retry = fastRetry(1)
+
+	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	if err == nil {
+		t.Fatal("want a transport error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error message leaks the webhook secret: %v", err)
+	}
+	if !strings.Contains(err.Error(), "user.current") {
+		t.Errorf("error = %v, want the method name for context", err)
+	}
+}
+
+func TestOptionalInt(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want *int
+	}{
+		{"", nil},
+		{"50", intPtr(50)},
+		{`"50"`, intPtr(50)},
+		{"0", intPtr(0)},
+		{"null", nil},
+		{`"abc"`, nil},
+		{"true", nil},
+		{`{"x":1}`, nil},
+	}
+	for _, tt := range tests {
+		got := optionalInt(json.RawMessage(tt.raw))
+		if !equalIntPtr(got, tt.want) {
+			t.Errorf("optionalInt(%q) = %v, want %v", tt.raw, got, tt.want)
+		}
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func TestCallJSONRetryExhausted(t *testing.T) {

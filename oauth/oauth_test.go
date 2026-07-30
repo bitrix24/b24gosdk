@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,6 +144,105 @@ func TestAuthorizeURL(t *testing.T) {
 			t.Errorf("got %q, want empty string", got)
 		}
 	})
+}
+
+func TestRefreshTokenFullResponse(t *testing.T) {
+	// The auth server adds expires and user_id when renewing a token.
+	const payload = `{
+		"access_token": "at2",
+		"refresh_token": "rt2",
+		"expires_in": 3600,
+		"expires": 1780319382,
+		"user_id": 67,
+		"client_endpoint": "https://portal.example/rest/",
+		"member_id": "m1",
+		"scope": "app",
+		"status": "T"
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer srv.Close()
+
+	c := NewClient("id", "secret", WithAuthServer(srv.URL))
+	resp, err := c.RefreshToken(context.Background(), "rt1")
+	if err != nil {
+		t.Fatalf("RefreshToken: %v", err)
+	}
+	if resp.Expires != 1780319382 {
+		t.Errorf("Expires = %d, want 1780319382", resp.Expires)
+	}
+	if resp.UserID != 67 {
+		t.Errorf("UserID = %d, want 67", resp.UserID)
+	}
+	if resp.RefreshToken != "rt2" {
+		t.Errorf("RefreshToken = %q, want the rotated token rt2", resp.RefreshToken)
+	}
+}
+
+func TestNonJSONResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html><body>502 Bad Gateway</body></html>"))
+	}))
+	defer srv.Close()
+
+	c := NewClient("id", "secret", WithAuthServer(srv.URL))
+	_, err := c.RefreshToken(context.Background(), "rt")
+	var oauthErr *Error
+	if !errors.As(err, &oauthErr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if oauthErr.Code != "http_502" {
+		t.Errorf("Code = %q, want http_502", oauthErr.Code)
+	}
+	if !strings.Contains(oauthErr.Description, "Bad Gateway") {
+		t.Errorf("Description = %q, want a snippet of the response", oauthErr.Description)
+	}
+}
+
+func TestNonSuccessStatusWithJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"access_token":""}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("id", "secret", WithAuthServer(srv.URL))
+	_, err := c.RefreshToken(context.Background(), "rt")
+	var oauthErr *Error
+	if !errors.As(err, &oauthErr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if oauthErr.Code != "http_403" {
+		t.Errorf("Code = %q, want http_403", oauthErr.Code)
+	}
+}
+
+// TestTransportErrorHidesSecrets guards the rule that secrets never reach error
+// messages: client_secret and refresh_token travel in the request URL.
+func TestTransportErrorHidesSecrets(t *testing.T) {
+	const (
+		secret       = "LJSl0lNB76B5YY6u0YVQ3AW0DrVADcRTwVr4y99PXU1BWQybWK"
+		refreshToken = "nfhxkzk3gvrg375wl7u7xex9awz6o3k8"
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	authServer := srv.URL
+	srv.Close() // nothing is listening any more, so the request fails
+
+	c := NewClient("app.123", secret, WithAuthServer(authServer))
+	_, err := c.RefreshToken(context.Background(), refreshToken)
+	if err == nil {
+		t.Fatal("want a transport error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error message leaks client_secret: %v", err)
+	}
+	if strings.Contains(err.Error(), refreshToken) {
+		t.Errorf("error message leaks refresh_token: %v", err)
+	}
 }
 
 func TestNewClientDefaults(t *testing.T) {

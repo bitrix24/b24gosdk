@@ -107,8 +107,21 @@ func (c *Core) SetAccessToken(token string) {
 	c.authToken = strings.TrimSpace(token)
 }
 
-// CallJSON calls a REST method with JSON parameters.
-func (c *Core) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// CallResult is a REST API response together with its pagination metadata.
+//
+// Next and Total are set by list methods: Total is the number of records
+// matching the query, Next is the offset to pass to the following call.
+// Both are nil when the response does not carry them.
+type CallResult struct {
+	Result json.RawMessage
+	Next   *int
+	Total  *int
+	Time   json.RawMessage
+}
+
+// Call calls a REST method with JSON parameters and returns the full response,
+// including the pagination metadata of list methods.
+func (c *Core) Call(ctx context.Context, method string, params any) (*CallResult, error) {
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
@@ -119,8 +132,27 @@ func (c *Core) CallJSON(ctx context.Context, method string, params any) (json.Ra
 			return nil, err
 		}
 	}
-	res, err := c.client.CallJSON(ctx, method, params)
-	return res, wrapAPIError(err)
+	res, err := c.client.Call(ctx, method, params)
+	if err != nil {
+		return nil, wrapAPIError(err)
+	}
+	return &CallResult{
+		Result: res.Result,
+		Next:   res.Next,
+		Total:  res.Total,
+		Time:   res.Time,
+	}, nil
+}
+
+// CallJSON calls a REST method with JSON parameters and returns only the result.
+//
+// Use Call when the pagination metadata of a list method is needed.
+func (c *Core) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	res, err := c.Call(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+	return res.Result, nil
 }
 
 // CallMultipart calls a REST method with multipart form data (uploads).
@@ -153,27 +185,41 @@ func wrapAPIError(err error) error {
 	return err
 }
 
+// injectAuth returns a copy of params with the OAuth token added.
+//
+// The caller's value is never modified: mutating it would leak the token into
+// data the caller may log or reuse.
 func injectAuth(params any, token string) (any, error) {
-	if params == nil {
-		return map[string]any{"auth": token}, nil
-	}
-
 	switch v := params.(type) {
+	case nil:
+		return map[string]any{"auth": token}, nil
 	case map[string]any:
-		if v == nil {
-			v = map[string]any{}
+		out := make(map[string]any, len(v)+1)
+		for key, val := range v {
+			out[key] = val
 		}
-		v["auth"] = token
-		return v, nil
+		out["auth"] = token
+		return out, nil
 	case map[string]string:
 		out := make(map[string]any, len(v)+1)
-		for k, val := range v {
-			out[k] = val
+		for key, val := range v {
+			out[key] = val
 		}
 		out["auth"] = token
 		return out, nil
 	default:
-		return nil, fmt.Errorf("b24gosdk: oauth calls require params as map")
+		// Structs and other values are round-tripped through JSON, so that
+		// typed parameters work the same way as maps.
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("b24gosdk: marshal params: %w", err)
+		}
+		out := map[string]any{}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("b24gosdk: params must encode to a JSON object: %w", err)
+		}
+		out["auth"] = token
+		return out, nil
 	}
 }
 

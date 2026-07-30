@@ -47,12 +47,90 @@ func TestInjectAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("struct is rejected", func(t *testing.T) {
-		_, err := injectAuth(struct{ ID int }{1}, "tok")
-		if err == nil || !strings.Contains(err.Error(), "require params as map") {
-			t.Errorf("error = %v, want params-as-map error", err)
+	t.Run("struct is accepted", func(t *testing.T) {
+		params := struct {
+			ID int `json:"ID"`
+		}{5}
+		out, err := injectAuth(params, "tok")
+		if err != nil {
+			t.Fatalf("injectAuth: %v", err)
+		}
+		m, ok := out.(map[string]any)
+		if !ok {
+			t.Fatalf("out = %#v, want map", out)
+		}
+		if m["auth"] != "tok" || m["ID"] != float64(5) {
+			t.Errorf("out = %#v, want auth=tok and ID=5", m)
 		}
 	})
+
+	t.Run("non-object params are rejected", func(t *testing.T) {
+		_, err := injectAuth([]int{1, 2}, "tok")
+		if err == nil || !strings.Contains(err.Error(), "JSON object") {
+			t.Errorf("error = %v, want JSON object error", err)
+		}
+	})
+
+	t.Run("callers map is not mutated", func(t *testing.T) {
+		params := map[string]any{"ID": "5"}
+		if _, err := injectAuth(params, "tok"); err != nil {
+			t.Fatalf("injectAuth: %v", err)
+		}
+		if _, leaked := params["auth"]; leaked {
+			t.Error("token leaked into the caller's map")
+		}
+		if len(params) != 1 {
+			t.Errorf("caller's map = %#v, want untouched", params)
+		}
+	})
+}
+
+func TestCoreCallReturnsMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"result":[{"ID":"1"}],"next":50,"total":250,"time":{"duration":0.1}}`))
+	}))
+	defer srv.Close()
+
+	core := newCore(srv.URL)
+	res, err := core.Call(context.Background(), "crm.deal.list", nil)
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if string(res.Result) != `[{"ID":"1"}]` {
+		t.Errorf("Result = %s", res.Result)
+	}
+	if res.Next == nil || *res.Next != 50 {
+		t.Errorf("Next = %v, want 50", res.Next)
+	}
+	if res.Total == nil || *res.Total != 250 {
+		t.Errorf("Total = %v, want 250", res.Total)
+	}
+	if len(res.Time) == 0 {
+		t.Error("Time is empty, want raw time block")
+	}
+}
+
+func TestCoreCallJSONStillReturnsResultOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"result":42,"next":50,"total":250}`))
+	}))
+	defer srv.Close()
+
+	core := newCore(srv.URL)
+	res, err := core.CallJSON(context.Background(), "crm.deal.list", nil)
+	if err != nil {
+		t.Fatalf("CallJSON: %v", err)
+	}
+	if string(res) != "42" {
+		t.Errorf("result = %s, want 42", res)
+	}
+}
+
+func TestCoreCallNilSafety(t *testing.T) {
+	var core *Core
+	if _, err := core.Call(context.Background(), "m", nil); err == nil {
+		t.Error("nil core Call: want error")
+	}
 }
 
 func TestCoreCallJSONInjectsAuth(t *testing.T) {

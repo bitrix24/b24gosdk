@@ -9,6 +9,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +29,18 @@ type RetryConfig struct {
 	MaxAttempts int
 	BaseDelay   time.Duration
 	MaxDelay    time.Duration
+}
+
+// Response is a parsed REST API response.
+//
+// Next and Total are set by list methods: Total is the number of records
+// matching the query, Next is the offset to request the following page.
+// Both are nil when the response does not carry them.
+type Response struct {
+	Result json.RawMessage
+	Next   *int
+	Total  *int
+	Time   json.RawMessage
 }
 
 // APIError represents an error returned by the Bitrix24 REST API.
@@ -59,8 +73,8 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
-// CallJSON calls a REST method with JSON parameters.
-func (c *Client) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// Call calls a REST method with JSON parameters and returns the full response.
+func (c *Client) Call(ctx context.Context, method string, params any) (*Response, error) {
 	var bodyBytes []byte
 	if params == nil {
 		bodyBytes = []byte("{}")
@@ -77,8 +91,19 @@ func (c *Client) CallJSON(ctx context.Context, method string, params any) (json.
 	})
 }
 
+// CallJSON calls a REST method with JSON parameters and returns only the result.
+func (c *Client) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	resp, err := c.Call(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Result, nil
+}
+
 // CallMultipart calls a REST method with multipart form data (for uploads).
 func (c *Client) CallMultipart(ctx context.Context, method string, params map[string]string, files map[string]io.Reader) (json.RawMessage, error) {
+	// Files are buffered once so that a retried attempt can rebuild the body:
+	// an io.Reader can only be consumed a single time.
 	fileBytes := make(map[string][]byte, len(files))
 	for field, r := range files {
 		b, err := io.ReadAll(r)
@@ -88,7 +113,7 @@ func (c *Client) CallMultipart(ctx context.Context, method string, params map[st
 		fileBytes[field] = b
 	}
 
-	return c.callWithRetry(ctx, method, func() (io.Reader, string, error) {
+	resp, err := c.callWithRetry(ctx, method, func() (io.Reader, string, error) {
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 
@@ -114,9 +139,13 @@ func (c *Client) CallMultipart(ctx context.Context, method string, params map[st
 
 		return bytes.NewReader(buf.Bytes()), w.FormDataContentType(), nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Result, nil
 }
 
-func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory func() (io.Reader, string, error)) (json.RawMessage, error) {
+func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory func() (io.Reader, string, error)) (*Response, error) {
 	cfg := c.Retry
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
@@ -145,7 +174,9 @@ func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory f
 
 		var b24Err *APIError
 		if errors.As(apiErr, &b24Err) && b24Err.Code == "QUERY_LIMIT_EXCEEDED" && attempt < cfg.MaxAttempts {
-			time.Sleep(delay)
+			if err := sleepContext(ctx, delay); err != nil {
+				return nil, err
+			}
 			delay = delay * 2
 			if delay > cfg.MaxDelay {
 				delay = cfg.MaxDelay
@@ -157,7 +188,7 @@ func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory f
 	}
 }
 
-func (c *Client) do(ctx context.Context, method string, body io.Reader, contentType string) (json.RawMessage, error) {
+func (c *Client) do(ctx context.Context, method string, body io.Reader, contentType string) (*Response, error) {
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: defaultTimeout}
 	}
@@ -165,7 +196,7 @@ func (c *Client) do(ctx context.Context, method string, body io.Reader, contentT
 	url := buildURL(c.BaseURL, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return nil, fmt.Errorf("b24: build request: %w", err)
+		return nil, fmt.Errorf("b24: build request for %s: %w", method, scrubURL(err))
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -173,34 +204,93 @@ func (c *Client) do(ctx context.Context, method string, body io.Reader, contentT
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("b24: request failed: %w", err)
+		return nil, fmt.Errorf("b24: request %s failed: %w", method, scrubURL(err))
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("b24: read response: %w", err)
+		return nil, fmt.Errorf("b24: read response: %w", scrubURL(err))
 	}
+
+	var apiResp envelope
+	unmarshalErr := json.Unmarshal(bodyBytes, &apiResp)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{HTTPStatus: resp.StatusCode, RawBody: string(bodyBytes)}
+		// Bitrix24 reports errors with real HTTP statuses and puts the code in
+		// the body: QUERY_LIMIT_EXCEEDED comes with 503, expired_token with 401.
+		apiErr := &APIError{HTTPStatus: resp.StatusCode, RawBody: string(bodyBytes)}
+		if unmarshalErr == nil {
+			apiErr.Code = apiResp.Error
+			apiErr.Description = apiResp.ErrorDescription
+		}
+		return nil, apiErr
 	}
 
-	var apiResp struct {
-		Result           json.RawMessage `json:"result"`
-		Error            string          `json:"error"`
-		ErrorDescription string          `json:"error_description"`
-	}
-
-	if err := json.Unmarshal(bodyBytes, &apiResp); err != nil {
-		return nil, fmt.Errorf("b24: decode response: %w", err)
+	if unmarshalErr != nil {
+		return nil, fmt.Errorf("b24: decode response: %w", unmarshalErr)
 	}
 
 	if apiResp.Error != "" {
 		return nil, &APIError{Code: apiResp.Error, Description: apiResp.ErrorDescription, HTTPStatus: resp.StatusCode, RawBody: string(bodyBytes)}
 	}
 
-	return apiResp.Result, nil
+	return &Response{
+		Result: apiResp.Result,
+		Next:   optionalInt(apiResp.Next),
+		Total:  optionalInt(apiResp.Total),
+		Time:   apiResp.Time,
+	}, nil
+}
+
+type envelope struct {
+	Result           json.RawMessage `json:"result"`
+	Next             json.RawMessage `json:"next"`
+	Total            json.RawMessage `json:"total"`
+	Time             json.RawMessage `json:"time"`
+	Error            string          `json:"error"`
+	ErrorDescription string          `json:"error_description"`
+}
+
+// optionalInt reads a numeric metadata field. A missing or unexpected value
+// yields nil: response metadata must never fail an otherwise valid call.
+func optionalInt(raw json.RawMessage) *int {
+	if len(raw) == 0 {
+		return nil
+	}
+	// A pointer target maps JSON null to nil instead of to zero.
+	var n *int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if parsed, err := strconv.Atoi(s); err == nil {
+			return &parsed
+		}
+	}
+	return nil
+}
+
+// scrubURL removes the request URL from transport errors. The URL carries the
+// webhook secret, so it must never reach logs through an error message.
+func scrubURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func normalizeBaseURL(baseURL string) string {
