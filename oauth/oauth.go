@@ -1,3 +1,17 @@
+// Package oauth implements the Bitrix24 OAuth 2.0 authorization protocol:
+// building the authorization URL, exchanging the authorization code for tokens
+// and renewing them.
+//
+// All operations involving the application secret go to the authorization
+// server (oauth.bitrix24.tech), never to a portal.
+//
+//	oauthClient := oauth.NewClient(clientID, clientSecret)
+//	resp, err := oauthClient.ExchangeCode(ctx, code)
+//	client := b24gosdk.NewOAuthClient(resp.ClientEndpoint, resp.AccessToken)
+//
+// A refresh token is valid for 180 days and is replaced by a new one on every
+// renewal. Refresher keeps track of that and reports each new pair, so an
+// application can store it.
 package oauth
 
 import (
