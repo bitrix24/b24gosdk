@@ -6,10 +6,10 @@ import (
 	"net/url"
 )
 
-// AppRequest contains POST data Bitrix24 sends to an application page: both to
-// the regular app page and to the installation page shown during setup.
+// AppRequest contains data Bitrix24 sends to an application page: both to the
+// regular app page and to the installation page shown during setup.
 //
-// All values are strings, as delivered in the form body. AuthID is the access
+// All values are strings, as delivered in the request. AuthID is the access
 // token, RefreshID is the refresh token — store both to keep working with REST
 // after the access token expires.
 type AppRequest struct {
@@ -22,16 +22,45 @@ type AppRequest struct {
 	RefreshID   string // REFRESH_ID: refresh token
 	MemberID    string // member_id
 	Status      string // status
+
+	// Fields below are sent by the portal in addition to the documented set.
+	ServerEndpoint   string // SERVER_ENDPOINT: REST endpoint of the auth server
+	ApplicationToken string // APPLICATION_TOKEN: token identifying events of this install
+	ApplicationScope string // APPLICATION_SCOPE: granted scopes, comma separated
+	Placement        string // PLACEMENT: where the app was opened
+	PlacementOptions string // PLACEMENT_OPTIONS: raw JSON with placement details
 }
 
-// ParseAppRequest parses application POST data from an incoming HTTP request.
+// appRequestQueryFields are the fields Bitrix24 passes in the query string of an
+// application page request. Everything else, including every credential, is
+// read from the body only.
+var appRequestQueryFields = []string{"DOMAIN", "PROTOCOL", "LANG", "APP_SID"}
+
+// ParseAppRequest parses application data from an incoming HTTP request.
 //
-// Only the request body is read, limited to 1 MiB; query string parameters are
-// ignored, because auth tokens must not travel in URLs.
+// The portal splits the data: DOMAIN, PROTOCOL, LANG and APP_SID arrive in the
+// query string, while the tokens and the remaining fields arrive in the body.
+// Credentials are therefore accepted from the body only — a token supplied in
+// the query string is ignored, because URLs end up in server logs.
+//
+// The body is limited to 1 MiB.
 func ParseAppRequest(r *http.Request) (*AppRequest, error) {
-	values, err := postFormValues(r)
+	body, err := postFormValues(r)
 	if err != nil {
 		return nil, fmt.Errorf("b24gosdk: parse app request: %w", err)
+	}
+
+	values := make(url.Values, len(body)+len(appRequestQueryFields))
+	for name, list := range body {
+		values[name] = list
+	}
+	if r != nil && r.URL != nil {
+		query := r.URL.Query()
+		for _, name := range appRequestQueryFields {
+			if values.Get(name) == "" && query.Get(name) != "" {
+				values.Set(name, query.Get(name))
+			}
+		}
 	}
 	return ParseAppRequestForm(values)
 }
@@ -52,6 +81,12 @@ func ParseAppRequestForm(values url.Values) (*AppRequest, error) {
 		RefreshID:   values.Get("REFRESH_ID"),
 		MemberID:    values.Get("member_id"),
 		Status:      values.Get("status"),
+
+		ServerEndpoint:   values.Get("SERVER_ENDPOINT"),
+		ApplicationToken: values.Get("APPLICATION_TOKEN"),
+		ApplicationScope: values.Get("APPLICATION_SCOPE"),
+		Placement:        values.Get("PLACEMENT"),
+		PlacementOptions: values.Get("PLACEMENT_OPTIONS"),
 	}
 
 	if req.Domain == "" {

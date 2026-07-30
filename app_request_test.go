@@ -61,14 +61,86 @@ func TestParseAppRequest(t *testing.T) {
 	}
 }
 
-func TestParseAppRequestIgnoresQuery(t *testing.T) {
-	// Tokens must never be accepted from the URL.
-	target := "/app?DOMAIN=portal.bitrix24.com&AUTH_ID=leaked"
-	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(""))
+// TestParseAppRequestLiveShape uses a request captured from a real portal: the
+// routing fields arrive in the query string and the credentials in the body.
+func TestParseAppRequestLiveShape(t *testing.T) {
+	const target = "/app?DOMAIN=mp24.bitrix24.ru&PROTOCOL=1&LANG=ru&APP_SID=ce83ddcca714c761d3a2b26584fab076"
+	body := url.Values{
+		"AUTH_ID":           {"access-token-value"},
+		"AUTH_EXPIRES":      {"3600"},
+		"REFRESH_ID":        {"refresh-token-value"},
+		"SERVER_ENDPOINT":   {"https://oauth.bitrix24.tech/rest/"},
+		"APPLICATION_TOKEN": {"588bfda4b599095d507401a5fcee678d"},
+		"APPLICATION_SCOPE": {"crm,user"},
+		"member_id":         {"1600c434eba98366004282f53ec3e76d"},
+		"status":            {"L"},
+		"PLACEMENT":         {"DEFAULT"},
+		"PLACEMENT_OPTIONS": {`{"IFRAME":"Y","IFRAME_TYPE":"SIDE_SLIDER"}`},
+	}.Encode()
+
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	if _, err := ParseAppRequest(r); err == nil {
-		t.Error("want error: query parameters must not be parsed as app data")
+	req, err := ParseAppRequest(r)
+	if err != nil {
+		t.Fatalf("ParseAppRequest: %v", err)
+	}
+
+	if req.Domain != "mp24.bitrix24.ru" || req.Protocol != "1" || req.Lang != "ru" {
+		t.Errorf("query fields = %+v", req)
+	}
+	if req.AppSID != "ce83ddcca714c761d3a2b26584fab076" {
+		t.Errorf("APP_SID = %q", req.AppSID)
+	}
+	if req.AuthID != "access-token-value" || req.RefreshID != "refresh-token-value" {
+		t.Errorf("tokens = %q / %q", req.AuthID, req.RefreshID)
+	}
+	if req.ApplicationToken != "588bfda4b599095d507401a5fcee678d" {
+		t.Errorf("APPLICATION_TOKEN = %q", req.ApplicationToken)
+	}
+	if req.ApplicationScope != "crm,user" || req.Status != "L" {
+		t.Errorf("scope/status = %q / %q", req.ApplicationScope, req.Status)
+	}
+	if req.ServerEndpoint != "https://oauth.bitrix24.tech/rest/" {
+		t.Errorf("SERVER_ENDPOINT = %q", req.ServerEndpoint)
+	}
+	if req.Placement != "DEFAULT" || !strings.Contains(req.PlacementOptions, "IFRAME") {
+		t.Errorf("placement = %q / %q", req.Placement, req.PlacementOptions)
+	}
+	if got := req.ClientEndpoint(); got != "https://mp24.bitrix24.ru/rest/" {
+		t.Errorf("ClientEndpoint = %q", got)
+	}
+}
+
+func TestParseAppRequestRejectsTokensFromQuery(t *testing.T) {
+	// Credentials in a URL end up in server logs, so they are ignored there.
+	const target = "/app?DOMAIN=portal.bitrix24.com&AUTH_ID=leaked&REFRESH_ID=leaked-refresh&APPLICATION_TOKEN=leaked-app"
+	body := url.Values{"AUTH_ID": {"real-token"}}.Encode()
+
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	req, err := ParseAppRequest(r)
+	if err != nil {
+		t.Fatalf("ParseAppRequest: %v", err)
+	}
+	if req.AuthID != "real-token" {
+		t.Errorf("AUTH_ID = %q, want the value from the body", req.AuthID)
+	}
+	if req.RefreshID != "" {
+		t.Errorf("REFRESH_ID = %q, want empty: it must not come from the query", req.RefreshID)
+	}
+	if req.ApplicationToken != "" {
+		t.Errorf("APPLICATION_TOKEN = %q, want empty: it must not come from the query", req.ApplicationToken)
+	}
+}
+
+func TestParseAppRequestWithoutDomainAnywhere(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/app", strings.NewReader(url.Values{"AUTH_ID": {"t"}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	if _, err := ParseAppRequest(r); err == nil || !strings.Contains(err.Error(), "DOMAIN is missing") {
+		t.Errorf("error = %v, want DOMAIN is missing", err)
 	}
 }
 
