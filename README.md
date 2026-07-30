@@ -32,7 +32,29 @@ resp, err := oauthClient.ExchangeCode(ctx, code)
 client := b24gosdk.NewOAuthClient(resp.ClientEndpoint, resp.AccessToken)
 ```
 
-### Обновление токенов
+### Автоматическое продление токенов
+
+Access-токен живёт около часа. Чтобы SDK продлевал его сам, передайте
+`WithTokenRefresher`. Готовая реализация — `oauth.NewRefresher`: она хранит
+актуальный refresh-токен (сервер авторизации выдаёт новую пару при каждом
+продлении) и отдаёт новую пару в колбэк, где её нужно сохранить.
+
+```go
+refresher := oauth.NewRefresher(oauthClient, savedRefreshToken, func(t oauth.TokenResponse) {
+	// Сохранить новую пару: после перезапуска работа продолжится с неё.
+	storeTokens(t.AccessToken, t.RefreshToken)
+})
+
+client := b24gosdk.NewOAuthClient(clientEndpoint, savedAccessToken,
+	b24gosdk.WithTokenRefresher(refresher.Refresh))
+```
+
+Дальше вызовы делаются как обычно: если портал ответит `expired_token`, SDK
+один раз продлит токен и повторит запрос. Продление по таймеру не выполняется —
+сервер авторизации дёргается только когда токен действительно истёк. Если
+несколько запросов истекли одновременно, продление будет одно на всех.
+
+Продлить вручную тоже можно:
 
 ```go
 resp, err := oauthClient.RefreshToken(ctx, refreshToken)

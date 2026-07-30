@@ -1,16 +1,22 @@
 package b24gosdk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bitrix24/b24gosdk/internal/rest"
 )
+
+// expiredTokenCode is the error code Bitrix24 returns for an outdated access
+// token, along with HTTP status 401.
+const expiredTokenCode = "expired_token"
 
 // APIError represents an error returned by the Bitrix24 REST API.
 type APIError struct {
@@ -34,10 +40,15 @@ type RetryConfig struct {
 	MaxDelay    time.Duration
 }
 
+// TokenRefresher obtains a new access token. It is called by the SDK when the
+// API reports that the current token has expired.
+type TokenRefresher func(ctx context.Context) (accessToken string, err error)
+
 type coreOptions struct {
 	httpClient *http.Client
 	retry      *RetryConfig
 	authToken  string
+	refresher  TokenRefresher
 }
 
 // Option configures SDK behavior.
@@ -64,10 +75,39 @@ func WithAccessToken(token string) Option {
 	}
 }
 
+// WithTokenRefresher enables automatic renewal of an expired access token.
+//
+// When a call fails with expired_token, the SDK calls refresh once, stores the
+// returned token and repeats the call a single time. Renewal is not scheduled
+// on a timer: the auth server must only be contacted when a token actually
+// turns out to be expired.
+//
+// Concurrent calls that hit an expired token share one renewal, and a renewal
+// that fails is not repeated for the same token, so that a broken authorization
+// cannot flood the auth server.
+//
+// Use oauth.Refresher for a ready-made implementation that keeps track of the
+// rotating refresh token.
+func WithTokenRefresher(refresh TokenRefresher) Option {
+	return func(o *coreOptions) {
+		o.refresher = refresh
+	}
+}
+
 // Core provides low-level REST calls.
 type Core struct {
-	client    *rest.Client
+	client *rest.Client
+
+	mu        sync.RWMutex
 	authToken string
+
+	refresher TokenRefresher
+
+	// refreshMu serializes renewals; refreshErr remembers a failed renewal so
+	// that waiting callers do not repeat it for the same token.
+	refreshMu    sync.Mutex
+	refreshErr   error
+	refreshErrOn string
 }
 
 func newCore(baseURL string, opts ...Option) *Core {
@@ -88,7 +128,7 @@ func newCore(baseURL string, opts ...Option) *Core {
 		}
 	}
 
-	return &Core{client: client, authToken: options.authToken}
+	return &Core{client: client, authToken: options.authToken, refresher: options.refresher}
 }
 
 // BaseURL returns REST base URL.
@@ -104,7 +144,19 @@ func (c *Core) SetAccessToken(token string) {
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.authToken = strings.TrimSpace(token)
+}
+
+// AccessToken returns the OAuth access token currently used in requests.
+func (c *Core) AccessToken() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.authToken
 }
 
 // CallResult is a REST API response together with its pagination metadata.
@@ -125,23 +177,17 @@ func (c *Core) Call(ctx context.Context, method string, params any) (*CallResult
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
-	if c.authToken != "" {
-		var err error
-		params, err = injectAuth(params, c.authToken)
-		if err != nil {
-			return nil, err
-		}
+
+	token := c.AccessToken()
+	res, err := c.callJSON(ctx, method, params, token)
+	if err == nil || !c.renewable(err, token) {
+		return res, err
 	}
-	res, err := c.client.Call(ctx, method, params)
-	if err != nil {
-		return nil, wrapAPIError(err)
+
+	if err := c.renewAccessToken(ctx, token); err != nil {
+		return nil, err
 	}
-	return &CallResult{
-		Result: res.Result,
-		Next:   res.Next,
-		Total:  res.Total,
-		Time:   res.Time,
-	}, nil
+	return c.callJSON(ctx, method, params, c.AccessToken())
 }
 
 // CallJSON calls a REST method with JSON parameters and returns only the result.
@@ -160,14 +206,132 @@ func (c *Core) CallMultipart(ctx context.Context, method string, params map[stri
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
-	if c.authToken != "" {
-		if params == nil {
-			params = map[string]string{}
-		}
-		params["auth"] = c.authToken
+
+	token := c.AccessToken()
+	if c.refresher == nil {
+		return c.callMultipart(ctx, method, params, files, token)
 	}
+
+	// Buffer the files: an io.Reader is consumed by the first attempt, and a
+	// call repeated after renewal would otherwise upload nothing.
+	buffered, err := bufferFiles(files)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := c.callMultipart(ctx, method, params, readersOf(buffered), token)
+	if err == nil || !c.renewable(err, token) {
+		return res, err
+	}
+
+	if err := c.renewAccessToken(ctx, token); err != nil {
+		return nil, err
+	}
+	return c.callMultipart(ctx, method, params, readersOf(buffered), c.AccessToken())
+}
+
+func (c *Core) callJSON(ctx context.Context, method string, params any, token string) (*CallResult, error) {
+	if token != "" {
+		var err error
+		params, err = injectAuth(params, token)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	res, err := c.client.Call(ctx, method, params)
+	if err != nil {
+		return nil, wrapAPIError(err)
+	}
+	return &CallResult{
+		Result: res.Result,
+		Next:   res.Next,
+		Total:  res.Total,
+		Time:   res.Time,
+	}, nil
+}
+
+func (c *Core) callMultipart(ctx context.Context, method string, params map[string]string, files map[string]io.Reader, token string) (json.RawMessage, error) {
+	if token != "" {
+		// The caller's map is left untouched: it must not receive the token.
+		withAuth := make(map[string]string, len(params)+1)
+		for key, value := range params {
+			withAuth[key] = value
+		}
+		withAuth["auth"] = token
+		params = withAuth
+	}
+
 	res, err := c.client.CallMultipart(ctx, method, params, files)
 	return res, wrapAPIError(err)
+}
+
+// renewable reports whether err means the access token used for the call has
+// expired and a renewal can be attempted.
+func (c *Core) renewable(err error, token string) bool {
+	if c.refresher == nil || token == "" {
+		return false
+	}
+	apiErr, ok := err.(*APIError)
+	return ok && apiErr.Code == expiredTokenCode
+}
+
+// renewAccessToken renews the token exactly once for a given stale value, even
+// when many calls fail at the same time.
+func (c *Core) renewAccessToken(ctx context.Context, staleToken string) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	// Another call may have renewed the token while this one waited.
+	if c.AccessToken() != staleToken {
+		return nil
+	}
+	// A renewal for this very token has already failed; repeating it would only
+	// add load on the auth server, which risks the app being blocked.
+	if c.refreshErr != nil && c.refreshErrOn == staleToken {
+		return c.refreshErr
+	}
+
+	token, err := c.refresher(ctx)
+	if err != nil {
+		c.refreshErr = err
+		c.refreshErrOn = staleToken
+		return err
+	}
+	if strings.TrimSpace(token) == "" {
+		err := fmt.Errorf("b24gosdk: token refresher returned an empty access token")
+		c.refreshErr = err
+		c.refreshErrOn = staleToken
+		return err
+	}
+
+	c.refreshErr = nil
+	c.refreshErrOn = ""
+	c.SetAccessToken(token)
+	return nil
+}
+
+func bufferFiles(files map[string]io.Reader) (map[string][]byte, error) {
+	buffered := make(map[string][]byte, len(files))
+	for field, reader := range files {
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, fmt.Errorf("b24gosdk: read file %s: %w", field, err)
+		}
+		buffered[field] = data
+	}
+	return buffered, nil
+}
+
+func readersOf(buffered map[string][]byte) map[string]io.Reader {
+	if buffered == nil {
+		return nil
+	}
+	files := make(map[string]io.Reader, len(buffered))
+	for field, data := range buffered {
+		files[field] = bytes.NewReader(data)
+	}
+	return files
 }
 
 func wrapAPIError(err error) error {
