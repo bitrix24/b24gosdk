@@ -64,15 +64,15 @@ func TestParseAppRequest(t *testing.T) {
 // TestParseAppRequestLiveShape uses a request captured from a real portal: the
 // routing fields arrive in the query string and the credentials in the body.
 func TestParseAppRequestLiveShape(t *testing.T) {
-	const target = "/app?DOMAIN=mp24.bitrix24.ru&PROTOCOL=1&LANG=ru&APP_SID=ce83ddcca714c761d3a2b26584fab076"
+	const target = "/app?DOMAIN=portal.bitrix24.ru&PROTOCOL=1&LANG=ru&APP_SID=dd8cec11e347088fe87c44870a9f1dba"
 	body := url.Values{
 		"AUTH_ID":           {"access-token-value"},
 		"AUTH_EXPIRES":      {"3600"},
 		"REFRESH_ID":        {"refresh-token-value"},
 		"SERVER_ENDPOINT":   {"https://oauth.bitrix24.tech/rest/"},
-		"APPLICATION_TOKEN": {"588bfda4b599095d507401a5fcee678d"},
+		"APPLICATION_TOKEN": {"51856fefc120afa4b628cc82d3935cce"},
 		"APPLICATION_SCOPE": {"crm,user"},
-		"member_id":         {"1600c434eba98366004282f53ec3e76d"},
+		"member_id":         {"a223c6b3710f85df22e9377d6c4f7553"},
 		"status":            {"L"},
 		"PLACEMENT":         {"DEFAULT"},
 		"PLACEMENT_OPTIONS": {`{"IFRAME":"Y","IFRAME_TYPE":"SIDE_SLIDER"}`},
@@ -86,16 +86,16 @@ func TestParseAppRequestLiveShape(t *testing.T) {
 		t.Fatalf("ParseAppRequest: %v", err)
 	}
 
-	if req.Domain != "mp24.bitrix24.ru" || req.Protocol != "1" || req.Lang != "ru" {
+	if req.Domain != "portal.bitrix24.ru" || req.Protocol != "1" || req.Lang != "ru" {
 		t.Errorf("query fields = %+v", req)
 	}
-	if req.AppSID != "ce83ddcca714c761d3a2b26584fab076" {
+	if req.AppSID != "dd8cec11e347088fe87c44870a9f1dba" {
 		t.Errorf("APP_SID = %q", req.AppSID)
 	}
 	if req.AuthID != "access-token-value" || req.RefreshID != "refresh-token-value" {
 		t.Errorf("tokens = %q / %q", req.AuthID, req.RefreshID)
 	}
-	if req.ApplicationToken != "588bfda4b599095d507401a5fcee678d" {
+	if req.ApplicationToken != "51856fefc120afa4b628cc82d3935cce" {
 		t.Errorf("APPLICATION_TOKEN = %q", req.ApplicationToken)
 	}
 	if req.ApplicationScope != "crm,user" || req.Status != "L" {
@@ -107,7 +107,7 @@ func TestParseAppRequestLiveShape(t *testing.T) {
 	if req.Placement != "DEFAULT" || !strings.Contains(req.PlacementOptions, "IFRAME") {
 		t.Errorf("placement = %q / %q", req.Placement, req.PlacementOptions)
 	}
-	if got := req.ClientEndpoint(); got != "https://mp24.bitrix24.ru/rest/" {
+	if got := req.ClientEndpoint(); got != "https://portal.bitrix24.ru/rest/" {
 		t.Errorf("ClientEndpoint = %q", got)
 	}
 }
