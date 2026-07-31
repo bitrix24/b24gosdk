@@ -8,57 +8,72 @@ import (
 	"testing"
 )
 
-// installForm mirrors the ONAPPINSTALL payload documented for the install
-// callback: application/x-www-form-urlencoded with PHP-style keys.
+// installForm mirrors an ONAPPINSTALL payload captured from a live portal:
+// application/x-www-form-urlencoded with PHP-style keys. Tokens are replaced
+// with obvious placeholders; the field set is exactly what the portal sent,
+// including event_handler_id, auth[expires] and auth[user_id], which the
+// documented example does not mention.
 func installForm() url.Values {
 	return url.Values{
 		"event":                   {"ONAPPINSTALL"},
-		"ts":                      {"1466439714"},
+		"event_handler_id":        {"315"},
+		"ts":                      {"1785480180"},
 		"data[VERSION]":           {"1"},
 		"data[ACTIVE]":            {"Y"},
 		"data[INSTALLED]":         {"Y"},
 		"data[LANGUAGE_ID]":       {"ru"},
-		"auth[access_token]":      {"s6p6eclrvim6da22ft9ch94ekreb52lv"},
-		"auth[refresh_token]":     {"4s386p3q0tr8dy89xvmt96234v3dljg8"},
+		"auth[access_token]":      {"access-token-value"},
+		"auth[refresh_token]":     {"refresh-token-value"},
 		"auth[expires_in]":        {"3600"},
-		"auth[scope]":             {"entity,im"},
-		"auth[domain]":            {"portal.bitrix24.com"},
+		"auth[expires]":           {"1785483780"},
+		"auth[scope]":             {"crm,user"},
+		"auth[domain]":            {"mp24.bitrix24.ru"},
 		"auth[server_endpoint]":   {"https://oauth.bitrix24.tech/rest/"},
-		"auth[client_endpoint]":   {"https://portal.bitrix24.ru/rest/"},
-		"auth[member_id]":         {"a223c6b3710f85df22e9377d6c4f7553"},
-		"auth[application_token]": {"51856fefc120afa4b628cc82d3935cce"},
-		"auth[status]":            {"F"},
+		"auth[client_endpoint]":   {"https://mp24.bitrix24.ru/rest/"},
+		"auth[member_id]":         {"1600c434eba98366004282f53ec3e76d"},
+		"auth[user_id]":           {"281"},
+		"auth[application_token]": {"cb01296e5a4f46931a22d35b82ca5178"},
+		"auth[status]":            {"L"},
 	}
 }
 
 func checkInstallEvent(t *testing.T, evt *OnAppInstallEvent) {
 	t.Helper()
 
-	if evt.Event != "ONAPPINSTALL" || evt.TS != "1466439714" {
+	if evt.Event != "ONAPPINSTALL" || evt.TS != "1785480180" {
 		t.Errorf("event meta = %q/%q", evt.Event, evt.TS)
+	}
+	if evt.EventHandlerID != "315" {
+		t.Errorf("event_handler_id = %q", evt.EventHandlerID)
 	}
 	if evt.Data.Version != "1" || evt.Data.Active != "Y" || evt.Data.Installed != "Y" || evt.Data.LanguageID != "ru" {
 		t.Errorf("data = %+v", evt.Data)
 	}
-	if evt.Auth.AccessToken != "s6p6eclrvim6da22ft9ch94ekreb52lv" {
+	if evt.Auth.AccessToken != "access-token-value" {
 		t.Errorf("access_token = %q", evt.Auth.AccessToken)
 	}
-	if evt.Auth.RefreshToken != "4s386p3q0tr8dy89xvmt96234v3dljg8" {
+	if evt.Auth.RefreshToken != "refresh-token-value" {
 		t.Errorf("refresh_token = %q", evt.Auth.RefreshToken)
 	}
-	if evt.Auth.ExpiresIn != "3600" || evt.Auth.Scope != "entity,im" {
-		t.Errorf("expires_in/scope = %q/%q", evt.Auth.ExpiresIn, evt.Auth.Scope)
+	if evt.Auth.ExpiresIn != "3600" || evt.Auth.Expires != "1785483780" {
+		t.Errorf("expires_in/expires = %q/%q", evt.Auth.ExpiresIn, evt.Auth.Expires)
 	}
-	if evt.Auth.ClientEndpoint != "https://portal.bitrix24.ru/rest/" {
+	if evt.Auth.Scope != "crm,user" {
+		t.Errorf("scope = %q", evt.Auth.Scope)
+	}
+	if evt.Auth.ClientEndpoint != "https://mp24.bitrix24.ru/rest/" {
 		t.Errorf("client_endpoint = %q", evt.Auth.ClientEndpoint)
 	}
 	if evt.Auth.ServerEndpoint != "https://oauth.bitrix24.tech/rest/" {
 		t.Errorf("server_endpoint = %q", evt.Auth.ServerEndpoint)
 	}
-	if evt.Auth.Domain != "portal.bitrix24.com" || evt.Auth.MemberID != "a223c6b3710f85df22e9377d6c4f7553" {
+	if evt.Auth.Domain != "mp24.bitrix24.ru" || evt.Auth.MemberID != "1600c434eba98366004282f53ec3e76d" {
 		t.Errorf("domain/member_id = %q/%q", evt.Auth.Domain, evt.Auth.MemberID)
 	}
-	if evt.Auth.ApplicationToken != "51856fefc120afa4b628cc82d3935cce" || evt.Auth.Status != "F" {
+	if evt.Auth.UserID != "281" {
+		t.Errorf("user_id = %q", evt.Auth.UserID)
+	}
+	if evt.Auth.ApplicationToken != "cb01296e5a4f46931a22d35b82ca5178" || evt.Auth.Status != "L" {
 		t.Errorf("application_token/status = %q/%q", evt.Auth.ApplicationToken, evt.Auth.Status)
 	}
 }
@@ -239,19 +254,22 @@ func TestVerifyApplicationToken(t *testing.T) {
 func TestParseOnAppInstall(t *testing.T) {
 	payload := `{
 		"event": "ONAPPINSTALL",
+		"event_handler_id": "315",
 		"data": {"VERSION": "1", "ACTIVE": "Y", "INSTALLED": "Y", "LANGUAGE_ID": "ru"},
-		"ts": "1466439714",
+		"ts": "1785480180",
 		"auth": {
-			"access_token": "s6p6eclrvim6da22ft9ch94ekreb52lv",
-			"refresh_token": "4s386p3q0tr8dy89xvmt96234v3dljg8",
+			"access_token": "access-token-value",
+			"refresh_token": "refresh-token-value",
 			"expires_in": "3600",
-			"scope": "entity,im",
-			"domain": "portal.bitrix24.com",
+			"expires": "1785483780",
+			"scope": "crm,user",
+			"domain": "mp24.bitrix24.ru",
 			"server_endpoint": "https://oauth.bitrix24.tech/rest/",
-			"client_endpoint": "https://portal.bitrix24.ru/rest/",
-			"member_id": "a223c6b3710f85df22e9377d6c4f7553",
-			"application_token": "51856fefc120afa4b628cc82d3935cce",
-			"status": "F"
+			"client_endpoint": "https://mp24.bitrix24.ru/rest/",
+			"member_id": "1600c434eba98366004282f53ec3e76d",
+			"user_id": "281",
+			"application_token": "cb01296e5a4f46931a22d35b82ca5178",
+			"status": "L"
 		}
 	}`
 

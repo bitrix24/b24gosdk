@@ -26,11 +26,13 @@ type AppAuth struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
 	ExpiresIn        string `json:"expires_in"`
+	Expires          string `json:"expires"`
 	Scope            string `json:"scope"`
 	Domain           string `json:"domain"`
 	ServerEndpoint   string `json:"server_endpoint"`
 	ClientEndpoint   string `json:"client_endpoint"`
 	MemberID         string `json:"member_id"`
+	UserID           string `json:"user_id"`
 	ApplicationToken string `json:"application_token"`
 	Status           string `json:"status"`
 }
@@ -61,6 +63,9 @@ type OnAppInstallEvent struct {
 	Data  OnAppInstallData `json:"data"`
 	TS    string           `json:"ts"`
 	Auth  AppAuth          `json:"auth"`
+
+	// EventHandlerID identifies the handler registration the portal called.
+	EventHandlerID string `json:"event_handler_id"`
 }
 
 // OnAppUninstallData contains payload for ONAPPUNINSTALL.
@@ -110,8 +115,9 @@ func ParseOnAppInstallForm(values url.Values) (*OnAppInstallEvent, error) {
 
 	data := groups["data"]
 	return &OnAppInstallEvent{
-		Event: flat["event"],
-		TS:    flat["ts"],
+		Event:          flat["event"],
+		TS:             flat["ts"],
+		EventHandlerID: flat["event_handler_id"],
 		Data: OnAppInstallData{
 			Version:    data["VERSION"],
 			Active:     data["ACTIVE"],
@@ -188,11 +194,13 @@ func appAuthFromForm(auth map[string]string) AppAuth {
 		AccessToken:      auth["access_token"],
 		RefreshToken:     auth["refresh_token"],
 		ExpiresIn:        auth["expires_in"],
+		Expires:          auth["expires"],
 		Scope:            auth["scope"],
 		Domain:           auth["domain"],
 		ServerEndpoint:   auth["server_endpoint"],
 		ClientEndpoint:   auth["client_endpoint"],
 		MemberID:         auth["member_id"],
+		UserID:           auth["user_id"],
 		ApplicationToken: auth["application_token"],
 		Status:           auth["status"],
 	}
