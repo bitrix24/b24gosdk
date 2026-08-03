@@ -1,9 +1,25 @@
+// Package oauth implements the Bitrix24 OAuth 2.0 authorization protocol:
+// building the authorization URL, exchanging the authorization code for tokens
+// and renewing them.
+//
+// All operations involving the application secret go to the authorization
+// server (oauth.bitrix24.tech), never to a portal.
+//
+//	oauthClient := oauth.NewClient(clientID, clientSecret)
+//	resp, err := oauthClient.ExchangeCode(ctx, code)
+//	client := b24gosdk.NewOAuthClient(resp.ClientEndpoint, resp.AccessToken)
+//
+// A refresh token is valid for 180 days and is replaced by a new one on every
+// renewal. Refresher keeps track of that and reports each new pair, so an
+// application can store it.
 package oauth
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,15 +28,23 @@ import (
 
 const defaultAuthServer = "https://oauth.bitrix24.tech/oauth/token/"
 
+// maxTokenResponseSize limits how much of an auth server response is read.
+const maxTokenResponseSize = 1 << 20
+
+// errorBodyLimit is how much of an unexpected response body is quoted in errors.
+const errorBodyLimit = 256
+
 // TokenResponse is returned by Bitrix24 OAuth server.
 type TokenResponse struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
 	ExpiresIn        int64  `json:"expires_in"`
+	Expires          int64  `json:"expires"`
 	ClientEndpoint   string `json:"client_endpoint"`
 	ServerEndpoint   string `json:"server_endpoint"`
 	Domain           string `json:"domain"`
 	MemberID         string `json:"member_id"`
+	UserID           int64  `json:"user_id"`
 	Scope            string `json:"scope"`
 	Status           string `json:"status"`
 	Error            string `json:"error"`
@@ -134,24 +158,62 @@ func (c *Client) requestToken(ctx context.Context, values url.Values) (*TokenRes
 		base += "/"
 	}
 
+	// The request URL carries client_secret and refresh_token, so it must never
+	// appear in an error message or a log line.
 	reqURL := base + "?" + values.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("b24 oauth: build request: %w", scrubURL(err))
 	}
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("b24 oauth: request failed: %w", scrubURL(err))
 	}
 	defer resp.Body.Close()
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseSize))
+	if err != nil {
+		return nil, fmt.Errorf("b24 oauth: read response: %w", scrubURL(err))
+	}
+
 	var payload TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// A gateway or proxy failure answers with HTML instead of JSON.
+		return nil, &Error{
+			Code:        fmt.Sprintf("http_%d", resp.StatusCode),
+			Description: fmt.Sprintf("unexpected response from auth server: %s", snippet(body)),
+		}
 	}
 	if payload.Error != "" {
 		return nil, &Error{Code: payload.Error, Description: payload.ErrorDescription}
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &Error{
+			Code:        fmt.Sprintf("http_%d", resp.StatusCode),
+			Description: fmt.Sprintf("auth server returned status %d", resp.StatusCode),
+		}
+	}
 	return &payload, nil
+}
+
+// scrubURL removes the request URL from transport errors: it carries
+// client_secret and refresh_token.
+func scrubURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
+}
+
+func snippet(body []byte) string {
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return "empty body"
+	}
+	if len(text) > errorBodyLimit {
+		return text[:errorBodyLimit] + "..."
+	}
+	return text
 }

@@ -1,0 +1,17 @@
+# Binaries and build artifacts
+/bin/
+*.test
+*.out
+
+# IDE
+.idea/
+.vscode/
+
+# Local secrets and environment
+.env
+.env.*
+
+# Local working documents (not part of the SDK)
+V1_AUDIT*.md
+V1_PLAN*.md
+V1_ACCEPTANCE*.md
