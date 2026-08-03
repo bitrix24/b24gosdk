@@ -5,7 +5,7 @@
 // An inbound webhook carries its secret in the URL and needs no further setup:
 //
 //	client := b24gosdk.NewClient(webhookURL)
-//	res, err := client.CRM().Deal().Add(ctx, map[string]any{
+//	res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
 //		"fields": map[string]any{"TITLE": "New Deal"},
 //	})
 //
@@ -21,8 +21,9 @@
 // Pass WithTokenRefresher to have the SDK renew an expired token on its own;
 // oauth.Refresher implements renewal including the rotation of refresh tokens.
 //
-// Methods listed in methods.list are available as typed chains, for example
-// client.CRM().Deal().Add. Any other method can be called through Core:
+// Every REST method is called the same way, by name, through Core. The SDK
+// ships no per-method wrappers: a method Bitrix24 released today is callable
+// today, and nothing has to be regenerated when the API grows.
 //
 //	res, err := client.Core().Call(ctx, "crm.deal.list", params)
 //

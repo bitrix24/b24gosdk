@@ -14,10 +14,13 @@ import b24 "github.com/bitrix24/b24gosdk"
 
 ```go
 client := b24.NewClient(webhookURL)
-res, err := client.CRM().Deal().Add(ctx, map[string]any{
+res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
 	"fields": map[string]any{"TITLE": "New Deal"},
 })
 ```
+
+Любой метод REST вызывается по имени — обёрток на каждый метод нет намеренно,
+поэтому метод, выпущенный Битрикс24 сегодня, доступен сегодня же.
 
 ## OAuth (приложения)
 
@@ -81,19 +84,13 @@ client.SetAccessToken(resp.AccessToken)
 ## Структура SDK
 
 - `Client` — точка входа.
-- `Core()` — универсальный низкоуровневый вызов REST методов: `Call`,
-  `CallJSON`, `CallMultipart`.
-- Скоупы и сервисы: `CRM()`, `Catalog()`, `Calendar()`, `Booking()`, `Bizproc()`, `Biconnector()`, `AI()`, `User()`, `App()`.
-
-Пример вызова:
-
-```go
-res, err := client.Calendar().Event().Add(ctx, params)
-```
+- `Core()` — универсальный вызов любого метода REST: `Call`, `CallJSON`,
+  `CallMultipart`.
 
 ## Универсальный вызов
 
-Для методов без обёртки:
+Имя метода — строка, поэтому доступен весь REST, а не подмножество, которое
+успели обернуть:
 
 ```go
 res, err := client.Core().CallJSON(ctx, "crm.deal.list", params)
@@ -197,24 +194,19 @@ if errors.As(err, &apiErr) && apiErr.Code == "expired_token" {
 повторяет запрос с нарастающей паузой. Ошибки сервера авторизации приходят
 как `*oauth.Error`.
 
-## Добавление новых методов
+## Новые методы REST
 
-Обёртки методов генерируются, вручную их не пишут:
+Ничего добавлять не нужно. Метод вызывается по имени, поэтому новый метод
+Битрикс24 доступен сразу, без обновления SDK:
 
-1. Добавьте метод в `methods.list` (для загрузки файлов — с пометкой
-   `multipart`).
-2. Запустите генератор:
-
-```bash
-go run ./cmd/sdkgen
+```go
+res, err := client.Core().Call(ctx, "crm.newmethod.add", params)
 ```
 
-Имя сервиса — все сегменты после скоупа, кроме последнего; имя метода —
-последний сегмент:
+Точные имена методов и их параметры — в
+[официальной документации REST](https://apidocs.bitrix24.ru/).
 
-`booking.v1.resource.slots.list` → `client.Booking().V1ResourceSlots().List(...)`
-
-Остальные правила разработки — в [CONTRIBUTING.md](CONTRIBUTING.md).
+Правила разработки — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Лицензия
 

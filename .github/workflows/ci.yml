@@ -35,8 +35,3 @@ jobs:
 
       - name: Test (race detector)
         run: go test -race ./...
-
-      - name: Generated code is up to date
-        run: |
-          go run ./cmd/sdkgen
-          git diff --exit-code -- 'zz_generated_*.go'

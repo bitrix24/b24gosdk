@@ -221,8 +221,8 @@ func TestNewClientFromAppRequest(t *testing.T) {
 		if got := client.Core().BaseURL(); got != "https://portal.bitrix24.com/rest/" {
 			t.Errorf("BaseURL = %q", got)
 		}
-		if client.CRM() == nil || client.App() == nil {
-			t.Error("scopes must be initialized")
+		if client.Core() == nil {
+			t.Error("core must be initialized")
 		}
 	})
 
