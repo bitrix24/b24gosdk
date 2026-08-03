@@ -1,17 +1,16 @@
 package b24gosdk
 
 // Client is the main SDK entry point.
+//
+// Every REST method is reached through Core: the SDK ships no per-method
+// wrappers, so a method Bitrix24 released today is callable today, without
+// waiting for the SDK to catch up.
+//
+//	res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
+//		"fields": map[string]any{"TITLE": "New Deal"},
+//	})
 type Client struct {
-	core        *Core
-	ai          *AIScope
-	app         *AppScope
-	biconnector *BiconnectorScope
-	bizproc     *BizprocScope
-	booking     *BookingScope
-	calendar    *CalendarScope
-	catalog     *CatalogScope
-	crm         *CRMScope
-	user        *UserScope
+	core *Core
 }
 
 // NewClient creates a client for inbound webhook URL.
@@ -34,31 +33,11 @@ func NewOAuthClient(clientEndpoint, accessToken string, opts ...Option) *Client 
 }
 
 func newClientWithCore(core *Core) *Client {
-	c := &Client{core: core}
-	c.ai = newAIScope(core)
-	c.app = newAppScope(core)
-	c.biconnector = newBiconnectorScope(core)
-	c.bizproc = newBizprocScope(core)
-	c.booking = newBookingScope(core)
-	c.calendar = newCalendarScope(core)
-	c.catalog = newCatalogScope(core)
-	c.crm = newCRMScope(core)
-	c.user = newUserScope(core)
-	return c
+	return &Client{core: core}
 }
 
-// Core returns low-level REST caller.
+// Core returns the REST caller every method goes through.
 func (c *Client) Core() *Core { return c.core }
-
-func (c *Client) AI() *AIScope                   { return c.ai }
-func (c *Client) App() *AppScope                 { return c.app }
-func (c *Client) Biconnector() *BiconnectorScope { return c.biconnector }
-func (c *Client) Bizproc() *BizprocScope         { return c.bizproc }
-func (c *Client) Booking() *BookingScope         { return c.booking }
-func (c *Client) Calendar() *CalendarScope       { return c.calendar }
-func (c *Client) Catalog() *CatalogScope         { return c.catalog }
-func (c *Client) CRM() *CRMScope                 { return c.crm }
-func (c *Client) User() *UserScope               { return c.user }
 
 // SetAccessToken updates OAuth access token used by the client.
 //
