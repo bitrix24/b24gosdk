@@ -30,6 +30,15 @@
 // Call returns the pagination metadata of list methods as well; CallJSON
 // returns just the result, and CallMultipart uploads files.
 //
+// Up to 50 calls travel in one request, for one rate-limit token instead of
+// fifty, through Batch and CallBatch; Ref feeds one command's result into the
+// parameters of the next. CallBatchChunked splits many INDEPENDENT commands at
+// the server's limit — a $result reference cannot cross that boundary.
+//
+//	b := b24gosdk.NewBatch()
+//	b.AddAs("c", "crm.contact.add", map[string]any{"fields": fields})
+//	res, err := client.Core().CallBatch(ctx, b)
+//
 // Errors reported by the API are returned as *APIError, so a specific code can
 // be matched with errors.As. Rate limit errors are retried by the SDK itself.
 package b24gosdk
