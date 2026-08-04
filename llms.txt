@@ -167,6 +167,30 @@ deleting requires an explicit `MultifieldDelete`.
 server-side: the walk stops at the last resolved ancestor and substitutes THAT,
 so a whole object lands where a scalar was meant. Check the error.
 
+## Testing what you write — no network, no portal
+
+Use the `b24test` package. Do NOT hand-write a mock of the SDK's types: what
+breaks in a Bitrix24 integration is the WIRE (an id that arrives quoted, a list
+hidden under a key, a rate-limit error at HTTP 503, a batch where one command
+failed inside an HTTP 200), and a mock reproduces your assumptions instead.
+
+    p := b24test.NewPortal(t)
+    p.On("crm.deal.get", b24test.Result(map[string]any{"ID": "42", "TITLE": "Deal"}))
+    p.On("crm.deal.list",
+        b24test.ListResult(page1, b24test.Ptr(50), b24test.Ptr(51)),
+        b24test.ListResult(page2, nil, b24test.Ptr(51)))
+    p.OnError("crm.deal.add", "QUERY_LIMIT_EXCEEDED", "too many")  // sent as HTTP 503
+
+    client := p.Client()          // wired to the fake portal
+    // ... drive the code under test, then assert on what was sent:
+    p.CallsTo("crm.deal.get")[0].Params["id"]
+
+Other fixtures: `WrappedListResult` (rows under a key, e.g. crm.item.list),
+`BatchResult` (including a partial failure), `InstallForm` / `UninstallForm` /
+`AppPageForm` (form-encoded, bracket keys). `AuthFixture{}.Fill()` fills in
+placeholder credentials from the documentation — never put a real token in a
+fixture, they get committed.
+
 ## Errors
 
 A failed call returns `*b24.APIError` (`errors.As`) with `Code`, `Description`,
