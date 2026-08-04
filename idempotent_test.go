@@ -1,0 +1,204 @@
+package b24gosdk_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	b24 "github.com/bitrix24/b24gosdk"
+)
+
+// The question a retry has to answer is not "was this transient?" but "did the
+// request execute?". These tests pin both answers.
+
+func fastRetry() b24.RetryConfig {
+	return b24.RetryConfig{MaxAttempts: 4, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
+}
+
+// A dial failure is AMBIGUOUS: the request may have reached the portal and run.
+// By default it must NOT be replayed, or a crm.deal.add creates a second deal.
+func TestAmbiguousFailureIsNotRetriedByDefault(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		// A gateway 5xx with no error code: the portal itself did not answer, so
+		// whether the call ran is unknown.
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>gateway</html>"))
+	}))
+	defer srv.Close()
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	_, err := client.Core().Call(context.Background(), "crm.deal.add", nil)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("a write was attempted %d times; an ambiguous failure must not be replayed", got)
+	}
+}
+
+// The same failure, on a call the caller declared safe to replay.
+func TestAmbiguousFailureIsRetriedWhenIdempotent(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("<html>gateway</html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":{"ID":"1"}}`))
+	}))
+	defer srv.Close()
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	res, err := client.Core().Call(context.Background(), "crm.deal.get", nil, b24.WithIdempotent())
+	if err != nil {
+		t.Fatalf("a read should have survived two gateway errors: %v", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 3 {
+		t.Errorf("attempts = %d, want 3", got)
+	}
+	if string(res.Result) != `{"ID":"1"}` {
+		t.Errorf("result = %s", res.Result)
+	}
+}
+
+// A network failure — nothing answered at all — is the same class.
+func TestNetworkFailureFollowsTheSameRule(t *testing.T) {
+	// A server that is closed immediately: every attempt fails to connect.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+
+	client := b24.NewClient(url, b24.WithRetry(fastRetry()))
+
+	start := time.Now()
+	_, err := client.Core().Call(context.Background(), "crm.deal.add", nil)
+	writeElapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+
+	start = time.Now()
+	_, err = client.Core().Call(context.Background(), "crm.deal.list", nil, b24.WithIdempotent())
+	readElapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	// The idempotent call slept between attempts; the write did not retry at all.
+	if readElapsed <= writeElapsed {
+		t.Errorf("idempotent call took %v, non-idempotent %v; the retries did not happen",
+			readElapsed, writeElapsed)
+	}
+}
+
+// QUERY_LIMIT_EXCEEDED is the rate limiter refusing the call BEFORE the portal
+// ran it, so replaying it cannot double anything — it is retried whatever the
+// method does. This is the behaviour that existed before WithIdempotent and must
+// not have changed.
+func TestRateLimitIsRetriedEvenForAWrite(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"QUERY_LIMIT_EXCEEDED","error_description":"too many"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":42}`))
+	}))
+	defer srv.Close()
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	// No WithIdempotent, and the method is a write.
+	res, err := client.Core().Call(context.Background(), "crm.deal.add", nil)
+	if err != nil {
+		t.Fatalf("a rate-limited write must still be retried: %v", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 3 {
+		t.Errorf("attempts = %d, want 3", got)
+	}
+	if string(res.Result) != "42" {
+		t.Errorf("result = %s", res.Result)
+	}
+}
+
+// A 4xx carrying a real error code is the portal answering: the call ran and was
+// rejected. Repeating it changes nothing, so it is terminal even when idempotent.
+func TestTerminalErrorsAreNotRetried(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"ERROR_METHOD_NOT_FOUND","error_description":"nope"}`))
+	}))
+	defer srv.Close()
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	_, err := client.Core().Call(context.Background(), "nope.nope", nil, b24.WithIdempotent())
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("attempts = %d; a terminal error must not be retried", got)
+	}
+}
+
+// A list walk is a read, so the pager retries a page on its own — without it a
+// dropped connection mid-walk abandons the whole scan.
+func TestPagesRetriesAPageOnAnAmbiguousFailure(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("<html>gateway</html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":[{"ID":"1"}]}`))
+	}))
+	defer srv.Close()
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	p, err := client.Core().Pages("crm.deal.list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Next(context.Background()) {
+		t.Fatalf("the walk gave up on a retryable failure: %v", p.Err())
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+}
+
+// A batch is never replayed on an ambiguous failure: it holds writes, and a
+// repeat would re-run the sub-commands that already committed.
+func TestBatchIsNotRetriedOnAmbiguousFailure(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>gateway</html>"))
+	}))
+	defer srv.Close()
+
+	b := b24.NewBatch()
+	_, _ = b.Add("crm.deal.add", nil)
+
+	client := b24.NewClient(srv.URL, b24.WithRetry(fastRetry()))
+	if _, err := client.Core().CallBatch(context.Background(), b); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("a batch was attempted %d times; it may hold writes that already committed", got)
+	}
+}

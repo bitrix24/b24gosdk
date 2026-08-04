@@ -74,7 +74,10 @@ func NewClient(baseURL string) *Client {
 }
 
 // Call calls a REST method with JSON parameters and returns the full response.
-func (c *Client) Call(ctx context.Context, method string, params any) (*Response, error) {
+//
+// idempotent tells the retry logic whether replaying this call is safe; see
+// retryable.
+func (c *Client) Call(ctx context.Context, method string, params any, idempotent bool) (*Response, error) {
 	var bodyBytes []byte
 	if params == nil {
 		bodyBytes = []byte("{}")
@@ -86,14 +89,14 @@ func (c *Client) Call(ctx context.Context, method string, params any) (*Response
 		bodyBytes = b
 	}
 
-	return c.callWithRetry(ctx, method, func() (io.Reader, string, error) {
+	return c.callWithRetry(ctx, method, idempotent, func() (io.Reader, string, error) {
 		return bytes.NewReader(bodyBytes), "application/json", nil
 	})
 }
 
 // CallJSON calls a REST method with JSON parameters and returns only the result.
-func (c *Client) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	resp, err := c.Call(ctx, method, params)
+func (c *Client) CallJSON(ctx context.Context, method string, params any, idempotent bool) (json.RawMessage, error) {
+	resp, err := c.Call(ctx, method, params, idempotent)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +116,10 @@ func (c *Client) CallMultipart(ctx context.Context, method string, params map[st
 		fileBytes[field] = b
 	}
 
-	resp, err := c.callWithRetry(ctx, method, func() (io.Reader, string, error) {
+	// An upload is a write, and an ambiguous failure after the bytes reached the
+	// portal would leave a second copy behind. Only the provably-not-executed
+	// class is retried here.
+	resp, err := c.callWithRetry(ctx, method, false, func() (io.Reader, string, error) {
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 
@@ -145,7 +151,45 @@ func (c *Client) CallMultipart(ctx context.Context, method string, params map[st
 	return resp.Result, nil
 }
 
-func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory func() (io.Reader, string, error)) (*Response, error) {
+// retryable decides whether a failed attempt may be repeated.
+//
+// The distinction that matters is not "transient vs permanent" but "did the
+// request execute?", because a repeat of a call that DID execute duplicates
+// whatever it wrote. Two classes:
+//
+//   - PROVABLY NOT EXECUTED. QUERY_LIMIT_EXCEEDED is the rate limiter refusing
+//     the call before the portal ran it, so replaying it cannot double anything.
+//     Retried always, whatever the method does.
+//
+//   - AMBIGUOUS. A dial failure, a timeout, a body that could not be read, a
+//     5xx carrying no error code: the request may have reached the portal and
+//     run. Replaying a crm.deal.add here creates a second deal. Retried ONLY
+//     when the caller has declared the call safe to replay.
+//
+// A universal caller cannot know which methods are idempotent — the method is a
+// string — so it does not guess. The default is the conservative one.
+//
+// A 2xx whose body does not parse is deliberately NOT retried: the call ran, the
+// portal answered, and repeating it would run it again for a reply that is
+// unlikely to become parseable.
+func retryable(err error, idempotent bool) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		// No HTTP status at all: dial, TLS, timeout, body read. Ambiguous.
+		return idempotent
+	}
+	if apiErr.Code == "QUERY_LIMIT_EXCEEDED" {
+		return true
+	}
+	// A 5xx with no code in the body is usually a proxy or gateway, not the
+	// portal answering — so whether the call ran is unknown.
+	if apiErr.Code == "" && apiErr.HTTPStatus >= 500 {
+		return idempotent
+	}
+	return false
+}
+
+func (c *Client) callWithRetry(ctx context.Context, method string, idempotent bool, bodyFactory func() (io.Reader, string, error)) (*Response, error) {
 	cfg := c.Retry
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
@@ -172,8 +216,7 @@ func (c *Client) callWithRetry(ctx context.Context, method string, bodyFactory f
 			return result, nil
 		}
 
-		var b24Err *APIError
-		if errors.As(apiErr, &b24Err) && b24Err.Code == "QUERY_LIMIT_EXCEEDED" && attempt < cfg.MaxAttempts {
+		if attempt < cfg.MaxAttempts && retryable(apiErr, idempotent) {
 			if err := sleepContext(ctx, delay); err != nil {
 				return nil, err
 			}

@@ -194,10 +194,30 @@ fixture, they get committed.
 ## Errors
 
 A failed call returns `*b24.APIError` (`errors.As`) with `Code`, `Description`,
-`HTTPStatus`. Rate-limit errors (`QUERY_LIMIT_EXCEEDED`, HTTP 503) are retried by
-the SDK itself; `expired_token` triggers one refresh and a replay when
-`WithTokenRefresher` is set. Sentinels: `ErrCursorStalled`, `ErrNoRows`,
-`ErrBatchLengthExceeded`, `ErrBadRef`. OAuth-server failures are `*oauth.Error`.
+`HTTPStatus`. Sentinels: `ErrCursorStalled`, `ErrNoRows`, `ErrBatchLengthExceeded`,
+`ErrBadRef`. OAuth-server failures are `*oauth.Error`.
+
+**Retry is decided by "did the request execute?", not by "was it transient?"**
+
+- `QUERY_LIMIT_EXCEEDED` (HTTP 503) is the rate limiter refusing the call BEFORE
+  the portal ran it, so it is retried always, whatever the method does.
+- A dial error, a timeout, an unreadable body, a 5xx with no error code are
+  AMBIGUOUS — the call may have run. They are NOT retried by default, because
+  replaying `crm.deal.add` there would create a second deal.
+- Add `b24.WithIdempotent()` to let those be retried on a call that is safe to
+  replay:
+
+      res, err := client.Core().Call(ctx, "crm.deal.get",
+          map[string]any{"id": 42}, b24.WithIdempotent())
+
+  Pass it for reads (`*.get`, `*.list`, `*.fields`) and for writes that set fixed
+  values. Do NOT pass it for `*.add`, nor for an update whose new value is
+  derived from the old one.
+
+`Pages`/`Scan` already walk idempotently — a list walk is a read. A batch is
+never replayed on an ambiguous failure: it may hold writes that already
+committed. `expired_token` triggers one refresh and a replay when
+`WithTokenRefresher` is set.
 
 ## Files
 
