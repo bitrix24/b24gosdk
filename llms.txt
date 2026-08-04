@@ -1,0 +1,240 @@
+# b24gosdk
+
+> Go client for the Bitrix24 REST API. Import path `github.com/bitrix24/b24gosdk`,
+> package `b24gosdk` (import it as `b24`). It is a UNIVERSAL caller: every REST
+> method is reached by NAME through `client.Core()`. There are no per-method
+> wrappers, so a method Bitrix24 shipped today is callable today.
+
+This file orients an AI coding agent writing an integration. Read it before
+writing code. Full API docs with examples: `go doc github.com/bitrix24/b24gosdk`.
+
+## Method names and parameters are NOT in this SDK — do not invent them
+
+The SDK never validates or enumerates method names: `Call` sends whatever string
+you pass. So the method name and its parameter shape are what you are most
+likely to get wrong.
+
+- Do NOT guess. It is `crm.deal.add`, not `crm.deals.create`.
+- Take exact names and parameters from the OFFICIAL Bitrix24 REST docs MCP
+  server: https://apidocs.bitrix24.com/ai-tools/mcp.html (tools `bitrix-search`,
+  `bitrix-method-details`). If it is not connected, ask the user to connect it or
+  consult https://apidocs.bitrix24.ru/ — do not proceed on a guessed name.
+- Result SHAPES are also per-method Bitrix facts, not SDK facts: whether
+  `crm.deal.add` answers a bare id and `crm.deal.update` a bool comes from the
+  docs, not from here.
+
+## The seven things an agent gets wrong with THIS SDK
+
+1. **`Call` returns the envelope, `CallJSON` returns the payload.**
+   `Call` gives `*CallResult{Result, Next, Total, Time}` — use it for lists.
+   `CallJSON` gives just `result` as `json.RawMessage`. Neither returns your
+   struct: decode `Result` yourself.
+
+2. **Build ONE `Client` per portal and reuse it.** It holds the HTTP client and
+   the token state. Do not construct one per call.
+
+3. **Identifiers arrive as a NUMBER in some families and a QUOTED NUMBER in
+   others** — sometimes in one workflow (`disk.*` → `"ID": 6687`, `tasks.*` →
+   `"id": "3711"`). Declare the field as `b24.ID` and both decode; a plain `int`
+   field fails on half the API.
+
+4. **Many methods wrap the payload in a single-key object** — `{"task": {…}}`,
+   `{"products": […]}`. `b24.Unwrap(res.Result, "task")` removes it without a
+   throwaway struct.
+
+5. **Use `Pages`/`Scan` instead of hand-rolling the `next` loop.** Hand-rolling
+   invites three bugs the SDK already handles: `next:0` is a legitimate first
+   offset (only its ABSENCE ends a list), a method that ignores the cursor loops
+   forever, and an error inside the loop is easy to swallow.
+
+6. **Use batch for many calls.** 50 calls in one request cost ONE rate-limit
+   token instead of fifty.
+
+7. **A webhook URL's path is a secret**, as is an OAuth token. Read the webhook
+   from the environment (`B24_WEBHOOK_URL`); never build one into a log line.
+   The SDK strips URLs out of its own error text — do not put them back.
+
+## Minimal recipes
+
+Webhook call:
+
+    client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+    res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
+        "fields": map[string]any{"TITLE": "New deal"},
+    })
+    var dealID b24.ID
+    err = json.Unmarshal(res.Result, &dealID)
+
+Reading a result:
+
+    raw, ok := b24.Unwrap(res.Result, "task")   // {"task":{…}} -> {…}
+    keys, ok := b24.Keys(res.Result)            // what did the portal actually return?
+    raw, ok  = b24.UnwrapFold(res.Result, "UF_TASK_WEBDAV_FILES") // ufTaskWebdavFiles
+    if b24.IsEmpty(raw) { … }                   // null / "" / false / [] / {}
+
+Walking a list:
+
+    p, err := client.Core().Pages("crm.deal.list", map[string]any{
+        "select": []any{"ID", "TITLE"},
+    })
+    if err != nil { return err }
+    for p.Next(ctx) {
+        for _, row := range p.Rows() {
+            var d MyDeal
+            if err := json.Unmarshal(row, &d); err != nil { return err }
+        }
+    }
+    return p.Err()   // ALWAYS: Next returns false both at the end AND on error
+
+    // For a big export use Scan — it pages by id, so a deep page costs the same
+    // as the first one:
+    p, err = client.Core().Scan("crm.deal.list", nil)
+
+Batch, chained (`$result` feeds one command's result into the next):
+
+    b := b24.NewBatch()
+    b.Halt = true                       // MANDATORY for a chain, see below
+    b.AddAs("c", "crm.contact.add", map[string]any{"fields": fields})
+    ref, _ := b24.Ref("c")              // no path: crm.contact.add answers a bare id
+    b.AddAs("note", "crm.timeline.comment.add", map[string]any{
+        "fields": map[string]any{"ENTITY_ID": ref, "ENTITY_TYPE": "contact"},
+    })
+    res, err := client.Core().CallBatch(ctx, b)
+    raw, err := res.Get("c")
+
+Batch, many INDEPENDENT commands (this is the one that chunks):
+
+    b := b24.NewBatch()
+    for _, c := range contacts {
+        b.Add("crm.contact.add", map[string]any{"fields": c})
+    }
+    res, err := client.Core().CallBatchChunked(ctx, b)   // splits at 50 for you
+
+Phones and emails (`crm_multifield`):
+
+    "PHONE": []map[string]any{
+        b24.MultifieldAdd("+7 900 000-00-00", "MOBILE"), // no ID -> ADDS
+        b24.MultifieldSet(rowID, "+7 900 111-11-11"),    // by ID -> changes
+        b24.MultifieldDelete(rowID),                     // by ID -> removes
+    }
+
+OAuth application:
+
+    oauthClient := oauth.NewClient(clientID, clientSecret)
+    url := oauthClient.AuthorizeURL("portal.bitrix24.ru", state, redirectURI)
+    resp, err := oauthClient.ExchangeCode(ctx, code)      // save resp.RefreshToken
+
+    refresher := oauth.NewRefresher(oauthClient, savedRefreshToken,
+        func(t oauth.TokenResponse) { storeTokens(t.AccessToken, t.RefreshToken) })
+    client := b24.NewOAuthClient(resp.ClientEndpoint, resp.AccessToken,
+        b24.WithTokenRefresher(refresher.Refresh))
+
+Inbound install event and the application page:
+
+    ev, err := b24.ParseOnAppInstallRequest(r)   // form-encoded, not JSON
+    // ev.Auth carries AccessToken, RefreshToken, ExpiresIn, Scope, MemberID,
+    // ApplicationToken — persist them, this is the only time they arrive.
+    ok := ev.Auth.VerifyApplicationToken(stored) // constant-time; verify before acting
+
+    req, err := b24.ParseAppRequest(r)           // POST data of the app page
+    client, err := b24.NewClientFromAppRequest(req)
+
+## Traps that cost data, not just an error
+
+**A chained batch MUST set `Halt`.** If a producer command fails, its `$result`
+is NOT an error — the server substitutes the unresolved text as a LITERAL value
+and the consumer runs with a corrupted parameter.
+
+**A batch error is PARTIAL.** The server answers HTTP 200 and puts per-command
+failures in `result_error`, so `err != nil` does not mean nothing ran. The
+result comes back WITH the error and must not be discarded — re-running the
+whole batch would re-execute what already committed:
+
+    var be *b24.BatchError
+    if errors.As(err, &be) {
+        // be.Failed — what failed; res — everything that succeeded.
+        // Rebuild a batch from be.Failed and retry only that.
+    }
+
+`res.Executed(id)` tells "ran and failed" from "never ran because Halt stopped
+the batch earlier".
+
+**A row without `ID` in a multifield list ADDS.** Re-sending an existing phone
+without its `ID` appends a duplicate. Rows you do not mention are left alone, so
+deleting requires an explicit `MultifieldDelete`.
+
+**`Ref` returns an error for a reason.** A malformed placeholder does NOT fail
+server-side: the walk stops at the last resolved ancestor and substitutes THAT,
+so a whole object lands where a scalar was meant. Check the error.
+
+## Testing what you write — no network, no portal
+
+Use the `b24test` package. Do NOT hand-write a mock of the SDK's types: what
+breaks in a Bitrix24 integration is the WIRE (an id that arrives quoted, a list
+hidden under a key, a rate-limit error at HTTP 503, a batch where one command
+failed inside an HTTP 200), and a mock reproduces your assumptions instead.
+
+    p := b24test.NewPortal(t)
+    p.On("crm.deal.get", b24test.Result(map[string]any{"ID": "42", "TITLE": "Deal"}))
+    p.On("crm.deal.list",
+        b24test.ListResult(page1, b24test.Ptr(50), b24test.Ptr(51)),
+        b24test.ListResult(page2, nil, b24test.Ptr(51)))
+    p.OnError("crm.deal.add", "QUERY_LIMIT_EXCEEDED", "too many")  // sent as HTTP 503
+
+    client := p.Client()          // wired to the fake portal
+    // ... drive the code under test, then assert on what was sent:
+    p.CallsTo("crm.deal.get")[0].Params["id"]
+
+Other fixtures: `WrappedListResult` (rows under a key, e.g. crm.item.list),
+`BatchResult` (including a partial failure), `InstallForm` / `UninstallForm` /
+`AppPageForm` (form-encoded, bracket keys). `AuthFixture{}.Fill()` fills in
+placeholder credentials from the documentation — never put a real token in a
+fixture, they get committed.
+
+## Errors
+
+A failed call returns `*b24.APIError` (`errors.As`) with `Code`, `Description`,
+`HTTPStatus`. Sentinels: `ErrCursorStalled`, `ErrNoRows`, `ErrBatchLengthExceeded`,
+`ErrBadRef`. OAuth-server failures are `*oauth.Error`.
+
+**Retry is decided by "did the request execute?", not by "was it transient?"**
+
+- `QUERY_LIMIT_EXCEEDED` (HTTP 503) is the rate limiter refusing the call BEFORE
+  the portal ran it, so it is retried always, whatever the method does.
+- A dial error, a timeout, an unreadable body, a 5xx with no error code are
+  AMBIGUOUS — the call may have run. They are NOT retried by default, because
+  replaying `crm.deal.add` there would create a second deal.
+- Add `b24.WithIdempotent()` to let those be retried on a call that is safe to
+  replay:
+
+      res, err := client.Core().Call(ctx, "crm.deal.get",
+          map[string]any{"id": 42}, b24.WithIdempotent())
+
+  Pass it for reads (`*.get`, `*.list`, `*.fields`) and for writes that set fixed
+  values. Do NOT pass it for `*.add`, nor for an update whose new value is
+  derived from the old one.
+
+`Pages`/`Scan` already walk idempotently — a list walk is a read. A batch is
+never replayed on an ambiguous failure: it may hold writes that already
+committed. `expired_token` triggers one refresh and a replay when
+`WithTokenRefresher` is set.
+
+## Files
+
+Files travel as base64 INSIDE the JSON params — there is no multipart helper for
+this and you do not need one:
+
+    "fileContent": []string{name, base64.StdEncoding.EncodeToString(content)}
+
+That is `[filename, base64]`. For large files call `disk.folder.uploadfile`
+WITHOUT `fileContent` to get an `uploadUrl` and PUT the bytes there. Referencing
+an uploaded file in a task field wants the DISK OBJECT id prefixed with `n`
+(`n2107`) — not the internal `FILE_ID`, which is a different number in the same
+response. `CallMultipart` exists for the few methods that genuinely take a
+multipart upload.
+
+## Rules
+
+- Go 1.21+. Zero external dependencies.
+- The module is v0.x: the API may still change between v0 releases.
+- Method names and parameters: the Bitrix24 docs MCP, never a guess (see top).

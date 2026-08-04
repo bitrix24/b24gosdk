@@ -171,15 +171,62 @@ type CallResult struct {
 	Time   json.RawMessage
 }
 
+// CallOption configures a single call.
+type CallOption func(*callConfig)
+
+type callConfig struct {
+	idempotent bool
+}
+
+// WithIdempotent declares that repeating this call cannot change the outcome, so
+// the SDK may retry it after an AMBIGUOUS failure — a dial error, a timeout, an
+// unreadable body, a 5xx with no error code — where it otherwise gives up.
+//
+// # Why this is opt-in
+//
+// After a network failure the SDK cannot tell whether the portal ran the call.
+// Replaying crm.deal.add there would create a second deal, so by default an
+// ambiguous failure is returned rather than retried, and only the
+// provably-not-executed case (QUERY_LIMIT_EXCEEDED, which is the rate limiter
+// refusing the call before it ran) is repeated. A universal caller cannot know
+// which methods are idempotent — the method is a string — so it does not guess.
+//
+// Pass it for reads (*.get, *.list, *.fields) and for writes that are safe to
+// repeat, such as an update that sets fields to fixed values. Do NOT pass it for
+// *.add, and not for an update whose new value is derived from the old one.
+//
+//	res, err := client.Core().Call(ctx, "crm.deal.get",
+//		map[string]any{"id": 42}, b24gosdk.WithIdempotent())
+//
+// Pages and Scan already walk idempotently: a list walk is a read, and without
+// it a single dropped connection at page 40 would abandon a 200-page scan.
+func WithIdempotent() CallOption {
+	return func(c *callConfig) { c.idempotent = true }
+}
+
+func newCallConfig(opts []CallOption) callConfig {
+	var cc callConfig
+	for _, o := range opts {
+		if o != nil {
+			o(&cc)
+		}
+	}
+	return cc
+}
+
 // Call calls a REST method with JSON parameters and returns the full response,
 // including the pagination metadata of list methods.
-func (c *Core) Call(ctx context.Context, method string, params any) (*CallResult, error) {
+//
+// An ambiguous network failure is NOT retried unless the call is marked with
+// WithIdempotent; see that option for why.
+func (c *Core) Call(ctx context.Context, method string, params any, opts ...CallOption) (*CallResult, error) {
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
+	cc := newCallConfig(opts)
 
 	token := c.AccessToken()
-	res, err := c.callJSON(ctx, method, params, token)
+	res, err := c.callJSON(ctx, method, params, token, cc.idempotent)
 	if err == nil || !c.renewable(err, token) {
 		return res, err
 	}
@@ -187,14 +234,14 @@ func (c *Core) Call(ctx context.Context, method string, params any) (*CallResult
 	if err := c.renewAccessToken(ctx, token); err != nil {
 		return nil, err
 	}
-	return c.callJSON(ctx, method, params, c.AccessToken())
+	return c.callJSON(ctx, method, params, c.AccessToken(), cc.idempotent)
 }
 
 // CallJSON calls a REST method with JSON parameters and returns only the result.
 //
 // Use Call when the pagination metadata of a list method is needed.
-func (c *Core) CallJSON(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	res, err := c.Call(ctx, method, params)
+func (c *Core) CallJSON(ctx context.Context, method string, params any, opts ...CallOption) (json.RawMessage, error) {
+	res, err := c.Call(ctx, method, params, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +277,7 @@ func (c *Core) CallMultipart(ctx context.Context, method string, params map[stri
 	return c.callMultipart(ctx, method, params, readersOf(buffered), c.AccessToken())
 }
 
-func (c *Core) callJSON(ctx context.Context, method string, params any, token string) (*CallResult, error) {
+func (c *Core) callJSON(ctx context.Context, method string, params any, token string, idempotent bool) (*CallResult, error) {
 	if token != "" {
 		var err error
 		params, err = injectAuth(params, token)
@@ -239,7 +286,7 @@ func (c *Core) callJSON(ctx context.Context, method string, params any, token st
 		}
 	}
 
-	res, err := c.client.Call(ctx, method, params)
+	res, err := c.client.Call(ctx, method, params, idempotent)
 	if err != nil {
 		return nil, wrapAPIError(err)
 	}

@@ -1,0 +1,483 @@
+package b24gosdk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// DefaultPageSize is how many rows a list method returns per page. It is fixed
+// by the server, not by the SDK: asking for a different size does nothing.
+const DefaultPageSize = 50
+
+// ErrCursorStalled is returned when a walk asks for the next page and the server
+// answers with the same page again.
+//
+// It matters because the failure is otherwise SILENT: the method answers a valid
+// success forever, and the loop spends the customer's rate limit until something
+// else breaks. The two known causes are a method that consumes a differently
+// named cursor (see WithCursorParam) and a Scan over a method that ignores the
+// generated id filter.
+var ErrCursorStalled = errors.New("b24gosdk: the cursor did not move")
+
+// ErrNoRows is returned when a page carries no row array where one was expected.
+var ErrNoRows = errors.New("b24gosdk: no row array in result")
+
+// Pager walks a list method page by page.
+//
+// It is a struct with Next/Rows/Err rather than an iterator function, so an
+// error has somewhere to surface AFTER the loop instead of ending it silently:
+//
+//	p, err := client.Core().Pages("crm.deal.list", params)
+//	if err != nil {
+//		return err
+//	}
+//	for p.Next(ctx) {
+//		for _, row := range p.Rows() {
+//			...
+//		}
+//	}
+//	return p.Err()   // ALWAYS check this: a walk that stops early stops quietly
+//
+// A Pager is NOT safe for concurrent use.
+type Pager struct {
+	core   *Core
+	method string
+	params map[string]any
+	mode   pageMode
+
+	rowPath    []string
+	hasRowPath bool
+	reqIDField string
+	resIDField string
+	cursorName string
+	orderStyle orderStyle
+	pageSize   int
+
+	start     int
+	lastID    string
+	hasCursor bool
+
+	page  *CallResult
+	rows  []json.RawMessage
+	count int
+	done  bool
+	err   error
+}
+
+type pageMode uint8
+
+const (
+	modeOffset pageMode = iota
+	modeScan
+)
+
+type orderStyle uint8
+
+const (
+	// orderNested is order:{ID:"ASC"} — what most list methods take.
+	orderNested orderStyle = iota
+	// orderTop is SORT/ORDER as two top-level parameters, which user.get and
+	// department.get take instead; they ignore order:{}.
+	orderTop
+)
+
+// PageOption configures a walk.
+type PageOption func(*Pager)
+
+// WithRowPath pins where the rows live inside `result`.
+//
+// Needed when a method wraps its rows in a key the SDK does not know about.
+// Without it the walk descends through single-key objects until it finds an
+// array, which covers the common shapes but is deliberately not a guess when the
+// object has several keys.
+func WithRowPath(path ...string) PageOption {
+	return func(p *Pager) { p.rowPath, p.hasRowPath = append([]string(nil), path...), true }
+}
+
+// WithIDField sets the id field, separately for the request and the response.
+//
+// Two names, because some methods use two: tasks.task.list RETURNS "id" but
+// SORTS AND FILTERS BY "ID". Passing one name for both silently produces a walk
+// that never advances.
+func WithIDField(request, response string) PageOption {
+	return func(p *Pager) { p.reqIDField, p.resIDField = request, response }
+}
+
+// WithCursorParam renames the offset parameter for a method that does not read
+// `start`.
+//
+// im.department.colleagues returns `next` but consumes OFFSET: writing start
+// into it is a no-op, so the server answers page 1 and next:50 again, forever,
+// on the customer's quota. Without this option the walk hits ErrCursorStalled
+// rather than looping.
+func WithCursorParam(name string) PageOption {
+	return func(p *Pager) { p.cursorName = name }
+}
+
+// WithPageSize tells Scan how many rows a page holds, when a method departs from
+// DefaultPageSize. It does not ask the server for a different size — nothing
+// can — it only tells Scan how to recognise the last page.
+func WithPageSize(n int) PageOption {
+	return func(p *Pager) {
+		if n > 0 {
+			p.pageSize = n
+		}
+	}
+}
+
+// Pages walks a list method with the server's own cursor: it sends `start` and
+// echoes back the `next` the server returned, until the server stops returning
+// one.
+//
+// This is the right walk for a few pages. For tens of thousands of rows use Scan:
+// offset paging makes the server count past every skipped row, so the last pages
+// of a large list get slower and slower.
+func (c *Core) Pages(method string, params any, opts ...PageOption) (*Pager, error) {
+	return c.newPager(method, params, modeOffset, opts)
+}
+
+// Scan walks a large list by ID instead of by offset.
+//
+// It sends start=-1 (which turns OFF the server's row count), orders by id
+// ascending and filters on the last id seen, so every page costs the same
+// regardless of how deep it is. This is the method Bitrix24 documents for
+// exporting big lists.
+//
+// It requires a method that sorts and filters by an id field. Where the id is
+// not spelled "ID" both ways, pass WithIDField.
+func (c *Core) Scan(method string, params any, opts ...PageOption) (*Pager, error) {
+	return c.newPager(method, params, modeScan, opts)
+}
+
+func (c *Core) newPager(method string, params any, mode pageMode, opts []PageOption) (*Pager, error) {
+	if c == nil || c.client == nil {
+		return nil, errors.New("b24gosdk: core is nil")
+	}
+	if strings.TrimSpace(method) == "" {
+		return nil, errors.New("b24gosdk: empty method name")
+	}
+	m, err := paramsAsMap(params)
+	if err != nil {
+		return nil, fmt.Errorf("b24gosdk: %s: %w", method, err)
+	}
+
+	p := &Pager{
+		core:       c,
+		method:     method,
+		params:     deepCloneMap(m), // the caller's map is never written to
+		mode:       mode,
+		reqIDField: "ID",
+		resIDField: "ID",
+		cursorName: "start",
+		pageSize:   DefaultPageSize,
+	}
+	applyQuirks(p, method)
+	for _, o := range opts {
+		o(p)
+	}
+	return p, nil
+}
+
+// Next fetches the following page. It reports false at the end of the list and
+// on error; check Err after the loop to tell those apart.
+func (p *Pager) Next(ctx context.Context) bool {
+	if p.err != nil || p.done {
+		return false
+	}
+
+	params, err := p.pageParams()
+	if err != nil {
+		p.err = err
+		return false
+	}
+	// A list walk is a read, so a page may be replayed after an ambiguous
+	// failure. Without this a single dropped connection at page 40 abandons a
+	// 200-page scan, and the caller has no way to resume it.
+	res, err := p.core.Call(ctx, p.method, params, WithIdempotent())
+	if err != nil {
+		p.err = err
+		return false
+	}
+	rows, ok := findRows(res.Result, p.rowPath, p.hasRowPath)
+	if !ok {
+		p.err = fmt.Errorf("b24gosdk: %s: %w%s", p.method, ErrNoRows, p.pathNote())
+		return false
+	}
+	if err := p.advance(res, rows); err != nil {
+		p.err = err
+		return false
+	}
+	p.page, p.rows = res, rows
+	p.count += len(rows)
+	return true
+}
+
+// pageParams builds the parameters for the next request in a map the SDK owns.
+func (p *Pager) pageParams() (map[string]any, error) {
+	out := deepCloneMap(p.params)
+
+	if p.mode == modeScan {
+		out["start"] = -1 // turns off the row count, which is the point of Scan
+		p.applyOrder(out, "ASC")
+		if p.hasCursor {
+			f, _ := out["filter"].(map[string]any)
+			if f == nil {
+				f = map[string]any{}
+				out["filter"] = f
+			}
+			f[">"+p.reqIDField] = p.lastID
+		}
+		return out, nil
+	}
+
+	if p.start > 0 {
+		out[p.cursorName] = p.start
+	}
+	return out, nil
+}
+
+func (p *Pager) applyOrder(out map[string]any, dir string) {
+	if p.orderStyle == orderTop {
+		out["ORDER"] = dir
+		out["SORT"] = p.reqIDField
+		return
+	}
+	out["order"] = map[string]any{p.reqIDField: dir}
+}
+
+// advance moves the cursor, or refuses to.
+//
+// Both modes end in the same question — did the cursor actually move? — because
+// both have the same silent failure: a method that ignores what we sent answers
+// with a valid success forever, on the customer's quota.
+func (p *Pager) advance(res *CallResult, rows []json.RawMessage) error {
+	if p.mode == modeScan {
+		// Both halves matter. Bitrix24's own PHP sample implements only the
+		// len == 0 half and pays a wasted round trip against the rate limiter at
+		// the end of every export.
+		if len(rows) == 0 || len(rows) < p.pageSize {
+			p.done = true
+			return nil
+		}
+		id, err := p.boundaryID(rows)
+		if err != nil {
+			return err
+		}
+		if p.hasCursor && id == p.lastID {
+			return fmt.Errorf("b24gosdk: Scan(%s): %w: the last row's %s is still %s after filtering on >%s; the method ignored the generated filter",
+				p.method, ErrCursorStalled, p.resIDField, id, p.reqIDField)
+		}
+		p.lastID, p.hasCursor = id, true
+		return nil
+	}
+
+	// The ABSENCE of `next` is the end of the list — never a zero value, because
+	// next:0 is a legitimate first-page offset.
+	if res.Next == nil {
+		p.done = true
+		return nil
+	}
+	if *res.Next == p.start && p.start != 0 {
+		return fmt.Errorf("b24gosdk: Pages(%s): %w: the server returned next=%d again after being asked for it; the method may consume a different cursor parameter (see WithCursorParam)",
+			p.method, ErrCursorStalled, *res.Next)
+	}
+	p.start = *res.Next
+	return nil
+}
+
+// boundaryID reads the id of the last row, which becomes the next filter bound.
+func (p *Pager) boundaryID(rows []json.RawMessage) (string, error) {
+	last := rows[len(rows)-1]
+	raw, ok := fieldOf(last, p.resIDField)
+	if !ok {
+		return "", fmt.Errorf("b24gosdk: Scan(%s): the last row has no %q field, so there is nothing to page by; pass WithIDField with the name this method returns",
+			p.method, p.resIDField)
+	}
+	// An id arrives as a number or as a quoted number depending on the family;
+	// the filter takes either, so it travels as the text the server sent.
+	return strings.Trim(string(raw), `"`), nil
+}
+
+func (p *Pager) pathNote() string {
+	if !p.hasRowPath {
+		return "; the result is not an array and does not descend to one — pin it with WithRowPath"
+	}
+	return " at [" + strings.Join(p.rowPath, "][") + "]"
+}
+
+// Rows returns the rows of the page just read.
+func (p *Pager) Rows() []json.RawMessage { return p.rows }
+
+// Page returns the whole envelope of the page just read, for Total and Time.
+func (p *Pager) Page() *CallResult { return p.page }
+
+// Count reports how many rows have been walked so far.
+func (p *Pager) Count() int { return p.count }
+
+// Err returns the error that stopped the walk, if any.
+//
+// ALWAYS check it after the loop. Next reports false both at the end of the list
+// and on failure, so a walk that broke halfway looks exactly like a walk that
+// finished.
+func (p *Pager) Err() error { return p.err }
+
+// findRows locates the row array inside a result.
+//
+// With a path it walks exactly that path. Without one it descends through
+// SINGLE-KEY objects until an array appears, which is what makes
+// crm.item.list ({"items":[…]}) and tasks.task.list ({"tasks":[…]}) work with no
+// configuration, while a multi-key object is refused rather than guessed at.
+func findRows(raw json.RawMessage, path []string, hasPath bool) ([]json.RawMessage, bool) {
+	cur := raw
+	if hasPath {
+		for _, k := range path {
+			v, ok := fieldOf(cur, k)
+			if !ok {
+				return nil, false
+			}
+			cur = v
+		}
+		return asRows(cur)
+	}
+	for i := 0; i < 8; i++ { // a bound, so a pathological shape cannot spin
+		if rows, ok := asRows(cur); ok {
+			return rows, true
+		}
+		m, ok := objectMap(cur)
+		if !ok || len(m) != 1 {
+			return nil, false
+		}
+		for _, v := range m {
+			cur = v
+		}
+	}
+	return nil, false
+}
+
+func asRows(raw json.RawMessage) ([]json.RawMessage, bool) {
+	s := strings.TrimSpace(string(raw))
+	// An empty list is spelled [] or, when PHP had nothing to encode, null.
+	if s == "" || s == "null" {
+		return nil, true
+	}
+	if s[0] != '[' {
+		return nil, false
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, false
+	}
+	return rows, true
+}
+
+// methodQuirks lists the families that depart from the default shape.
+//
+// A family absent here is NOT thereby known to be plain — it is only unverified.
+// Every row was confirmed against a live portal.
+var methodQuirks = map[string]func(*Pager){
+	// Lowercase ids AND rows under [items]. Both, or the walk finds nothing.
+	"crm.item": func(p *Pager) {
+		p.reqIDField, p.resIDField = "id", "id"
+		p.rowPath, p.hasRowPath = []string{"items"}, true
+	},
+	"crm.type":              func(p *Pager) { p.reqIDField, p.resIDField = "id", "id" },
+	"crm.automatedsolution": func(p *Pager) { p.reqIDField, p.resIDField = "id", "id" },
+
+	// Catalog spells every field lowercase and wraps rows in [products].
+	"catalog.product": func(p *Pager) {
+		p.reqIDField, p.resIDField = "id", "id"
+		p.rowPath, p.hasRowPath = []string{"products"}, true
+	},
+
+	// RETURNS "id", SORTS AND FILTERS BY "ID" — the row WithIDField exists for.
+	"tasks.task": func(p *Pager) {
+		p.reqIDField, p.resIDField = "ID", "id"
+		p.rowPath, p.hasRowPath = []string{"tasks"}, true
+	},
+
+	// Take SORT/ORDER as top-level parameters and ignore order:{}.
+	"user":       func(p *Pager) { p.orderStyle = orderTop },
+	"department": func(p *Pager) { p.orderStyle = orderTop },
+
+	// Returns `next` but consumes OFFSET. This row is why WithCursorParam exists.
+	"im.department.colleagues": func(p *Pager) { p.cursorName = "OFFSET" },
+}
+
+// applyQuirks resolves a method to its family by walking UP the dotted name:
+// crm.item.list -> crm.item -> crm -> (default).
+func applyQuirks(p *Pager, method string) {
+	name := strings.ToLower(method)
+	for {
+		if fn, ok := methodQuirks[name]; ok {
+			fn(p)
+			return
+		}
+		i := strings.LastIndex(name, ".")
+		if i < 0 {
+			return
+		}
+		name = name[:i]
+	}
+}
+
+// deepCloneMap copies a map and everything reachable through it.
+//
+// A shallow copy is not enough: Scan writes the id bound into params["filter"],
+// and a shallow copy leaves that inner map shared with the caller — so the walk
+// would mutate the caller's data, and two concurrent walks over the same params
+// would race on one map.
+func deepCloneMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = deepCloneValue(v, 0)
+	}
+	return out
+}
+
+func deepCloneValue(v any, depth int) any {
+	if depth > 32 { // a self-referential map is constructible in Go
+		return v
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, vv := range t {
+			out[k] = deepCloneValue(vv, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, vv := range t {
+			out[i] = deepCloneValue(vv, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// objectMap decodes a JSON object, or reports that the value is not one.
+func objectMap(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s[0] != '{' {
+		return nil, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// fieldOf reads one field of a JSON object.
+func fieldOf(raw json.RawMessage, key string) (json.RawMessage, bool) {
+	m, ok := objectMap(raw)
+	if !ok {
+		return nil, false
+	}
+	v, ok := m[key]
+	return v, ok
+}
