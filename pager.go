@@ -193,7 +193,10 @@ func (p *Pager) Next(ctx context.Context) bool {
 		p.err = err
 		return false
 	}
-	res, err := p.core.Call(ctx, p.method, params)
+	// A list walk is a read, so a page may be replayed after an ambiguous
+	// failure. Without this a single dropped connection at page 40 abandons a
+	// 200-page scan, and the caller has no way to resume it.
+	res, err := p.core.Call(ctx, p.method, params, WithIdempotent())
 	if err != nil {
 		p.err = err
 		return false

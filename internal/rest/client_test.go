@@ -47,7 +47,7 @@ func TestCallJSONSuccess(t *testing.T) {
 	c := NewClient(srv.URL)
 	res, err := c.CallJSON(context.Background(), "crm.deal.add", map[string]any{
 		"fields": map[string]any{"TITLE": "New Deal"},
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("CallJSON: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestCallJSONNilParams(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL)
-	res, err := c.CallJSON(context.Background(), "user.current", nil)
+	res, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err != nil {
 		t.Fatalf("CallJSON: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestCallJSONAPIError(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL)
-	_, err := c.CallJSON(context.Background(), "no.such.method", nil)
+	_, err := c.CallJSON(context.Background(), "no.such.method", nil, false)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *APIError", err)
@@ -113,7 +113,7 @@ func TestCallJSONHTTPError(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL)
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *APIError", err)
@@ -136,7 +136,7 @@ func TestCallJSONDecodeError(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL)
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err == nil || !strings.Contains(err.Error(), "decode response") {
 		t.Errorf("error = %v, want decode response error", err)
 	}
@@ -159,7 +159,7 @@ func TestCallJSONRetryMechanism(t *testing.T) {
 	c.Retry = fastRetry(4)
 
 	start := time.Now()
-	res, err := c.CallJSON(context.Background(), "user.current", nil)
+	res, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err != nil {
 		t.Fatalf("CallJSON: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestCallJSONRateLimitRetriesOn503(t *testing.T) {
 	c := NewClient(srv.URL)
 	c.Retry = fastRetry(4)
 
-	res, err := c.CallJSON(context.Background(), "user.current", nil)
+	res, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err != nil {
 		t.Fatalf("CallJSON: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestCallJSONExpiredTokenCode(t *testing.T) {
 	c := NewClient(srv.URL)
 	c.Retry = fastRetry(2)
 
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *APIError", err)
@@ -252,7 +252,7 @@ func TestCallReturnsMetadata(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			resp, err := NewClient(srv.URL).Call(context.Background(), "crm.deal.list", nil)
+			resp, err := NewClient(srv.URL).Call(context.Background(), "crm.deal.list", nil, false)
 			if err != nil {
 				t.Fatalf("Call: %v", err)
 			}
@@ -272,7 +272,7 @@ func TestCallReturnsTimeBlock(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	resp, err := NewClient(srv.URL).Call(context.Background(), "user.current", nil)
+	resp, err := NewClient(srv.URL).Call(context.Background(), "user.current", nil, false)
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestRetryPauseIsCancelable(t *testing.T) {
 	}()
 
 	start := time.Now()
-	_, err := c.CallJSON(ctx, "user.current", nil)
+	_, err := c.CallJSON(ctx, "user.current", nil, false)
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, context.Canceled) {
@@ -324,7 +324,7 @@ func TestTransportErrorHidesWebhookSecret(t *testing.T) {
 	c := NewClient(base)
 	c.Retry = fastRetry(1)
 
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err == nil {
 		t.Fatal("want a transport error")
 	}
@@ -378,7 +378,7 @@ func TestCallJSONRetryExhausted(t *testing.T) {
 	c := NewClient(srv.URL)
 	c.Retry = fastRetry(3)
 
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want *APIError", err)
@@ -402,7 +402,7 @@ func TestCallJSONNoRetryOnOtherErrors(t *testing.T) {
 	c := NewClient(srv.URL)
 	c.Retry = fastRetry(4)
 
-	_, err := c.CallJSON(context.Background(), "user.current", nil)
+	_, err := c.CallJSON(context.Background(), "user.current", nil, false)
 	if err == nil {
 		t.Fatal("want error")
 	}
