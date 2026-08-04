@@ -396,6 +396,29 @@ if errors.As(err, &apiErr) && apiErr.Code == "expired_token" {
 
 Ошибки сервера авторизации приходят как `*oauth.Error`.
 
+### Коды ошибок сравнивайте через `errors.Is`, а не строкой
+
+Опечатка в строковом литерале компилируется, запускается и молча уводит
+выполнение не в ту ветку:
+
+```go
+if errors.Is(err, b24.ErrMethodNotFound) { … }
+if errors.Is(err, b24.ErrAccessDenied) { … }
+if errors.Is(err, b24.Code("CREATE_DYNAMIC_TYPE_RESTRICTED")) { … } // любой код
+```
+
+Сравнение **регистронезависимо** (портал шлёт `QUERY_LIMIT_EXCEEDED` в верхнем
+регистре, а `expired_token` — в нижнем) и **только по коду**: `OVERLOAD_LIMIT` и
+`QUERY_LIMIT_EXCEEDED` оба приезжают с HTTP 503, поэтому проверка по статусу
+спутала бы ручную блокировку с превышением лимита. Прочитать код обратно —
+`b24.CodeOf(err)`.
+
+Готовые sentinel-ошибки: `ErrQueryLimitExceeded`, `ErrOperationTimeLimit`,
+`ErrExpiredToken`, `ErrInvalidToken`, `ErrInvalidGrant`, `ErrInsufficientScope`,
+`ErrMethodNotFound`, `ErrAccessDenied`, `ErrPaymentRequired`. Константы `Code*`
+называют те же коды, а `b24.Code(...)` покрывает всё остальное — портал
+выпускает новые коды без предупреждения, поэтому набор намеренно открытый.
+
 ### Повторы: важно не «временная ли ошибка», а «выполнился ли запрос»
 
 - **`QUERY_LIMIT_EXCEEDED`** (HTTP 503) — это лимитер отказал в вызове **до

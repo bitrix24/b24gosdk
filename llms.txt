@@ -194,8 +194,28 @@ fixture, they get committed.
 ## Errors
 
 A failed call returns `*b24.APIError` (`errors.As`) with `Code`, `Description`,
-`HTTPStatus`. Sentinels: `ErrCursorStalled`, `ErrNoRows`, `ErrBatchLengthExceeded`,
-`ErrBadRef`. OAuth-server failures are `*oauth.Error`.
+`HTTPStatus`. OAuth-server failures are `*oauth.Error`.
+
+**Match a Bitrix24 error code with `errors.Is`, never with `==` on a string.**
+A mistyped literal compiles, runs, and quietly takes the wrong branch forever:
+
+    if errors.Is(err, b24.ErrMethodNotFound) { … }
+    if errors.Is(err, b24.ErrAccessDenied) { … }
+    if errors.Is(err, b24.Code("CREATE_DYNAMIC_TYPE_RESTRICTED")) { … }  // any code
+
+Matching is case-insensitive (the portal sends `QUERY_LIMIT_EXCEEDED` upper-cased
+and `expired_token` lower-cased) and on the CODE ALONE — `OVERLOAD_LIMIT` and
+`QUERY_LIMIT_EXCEEDED` are both HTTP 503, so a status-based check would confuse a
+manual block with a rate limit. `b24.CodeOf(err)` reads the code back.
+
+Named sentinels: `ErrQueryLimitExceeded`, `ErrOperationTimeLimit`,
+`ErrExpiredToken`, `ErrInvalidToken`, `ErrInvalidGrant`, `ErrInsufficientScope`,
+`ErrMethodNotFound`, `ErrAccessDenied`, `ErrPaymentRequired`. The `Code*`
+constants name the same codes; `b24.Code(...)` covers everything else, because
+the portal ships new codes without warning.
+
+SDK-level sentinels (not portal codes): `ErrCursorStalled`, `ErrNoRows`,
+`ErrBatchLengthExceeded`, `ErrBadRef`.
 
 **Retry is decided by "did the request execute?", not by "was it transient?"**
 
