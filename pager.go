@@ -54,6 +54,7 @@ type Pager struct {
 	resIDField string
 	cursorName string
 	orderStyle orderStyle
+	descending bool
 	pageSize   int
 
 	start     int
@@ -117,6 +118,29 @@ func WithCursorParam(name string) PageOption {
 	return func(p *Pager) { p.cursorName = name }
 }
 
+// WithDescending walks the list from the end: newest id first.
+//
+// # Why an option, and not just order in the params
+//
+// In Pages it is indeed only sugar: the walk follows the server's own cursor, so
+// direction is nothing but the order parameter, and this option writes
+// order {ID: "DESC"} for you (or the top-level SORT/ORDER pair, for the methods
+// that take that instead).
+//
+// In Scan it is not sugar, because a descending scan has TWO halves and writing
+// one without the other is silently wrong. Scan pages by id: it orders by id and
+// filters on the last id it saw. Ascending that pair is order ASC + filter >id.
+// Reversing only the order gives order DESC + filter >id — which asks for rows
+// ABOVE the newest one already seen, so the walk returns an empty page and stops
+// at the end of page one, reporting a complete list that is missing everything.
+// This option flips both: order DESC and filter <id.
+//
+// The direction does not change what a walk costs or when it ends; it changes
+// which end it starts from, which is what a "most recent first" export wants.
+func WithDescending() PageOption {
+	return func(p *Pager) { p.descending = true }
+}
+
 // WithPageSize tells Scan how many rows a page holds, when a method departs from
 // DefaultPageSize. It does not ask the server for a different size — nothing
 // can — it only tells Scan how to recognise the last page.
@@ -141,10 +165,10 @@ func (c *Core) Pages(method string, params any, opts ...PageOption) (*Pager, err
 
 // Scan walks a large list by ID instead of by offset.
 //
-// It sends start=-1 (which turns OFF the server's row count), orders by id
-// ascending and filters on the last id seen, so every page costs the same
-// regardless of how deep it is. This is the method Bitrix24 documents for
-// exporting big lists.
+// It sends start=-1 (which turns OFF the server's row count), orders by id and
+// filters on the last id seen, so every page costs the same regardless of how
+// deep it is. This is the method Bitrix24 documents for exporting big lists.
+// The walk runs oldest first unless WithDescending reverses it.
 //
 // It requires a method that sorts and filters by an id field. Where the id is
 // not spelled "ID" both ways, pass WithIDField.
@@ -221,22 +245,44 @@ func (p *Pager) pageParams() (map[string]any, error) {
 
 	if p.mode == modeScan {
 		out["start"] = -1 // turns off the row count, which is the point of Scan
-		p.applyOrder(out, "ASC")
+		p.applyOrder(out, p.direction())
 		if p.hasCursor {
 			f, _ := out["filter"].(map[string]any)
 			if f == nil {
 				f = map[string]any{}
 				out["filter"] = f
 			}
-			f[">"+p.reqIDField] = p.lastID
+			// The bound must match the order. Paired the other way the filter
+			// asks for rows the walk has already passed, and the walk ends one
+			// page in while reporting success.
+			f[p.bound()+p.reqIDField] = p.lastID
 		}
 		return out, nil
 	}
 
+	if p.descending {
+		p.applyOrder(out, p.direction())
+	}
 	if p.start > 0 {
 		out[p.cursorName] = p.start
 	}
 	return out, nil
+}
+
+// direction is the sort order of the walk, and bound is the filter comparison
+// that goes with it. They are always read together.
+func (p *Pager) direction() string {
+	if p.descending {
+		return "DESC"
+	}
+	return "ASC"
+}
+
+func (p *Pager) bound() string {
+	if p.descending {
+		return "<"
+	}
+	return ">"
 }
 
 func (p *Pager) applyOrder(out map[string]any, dir string) {
@@ -267,8 +313,8 @@ func (p *Pager) advance(res *CallResult, rows []json.RawMessage) error {
 			return err
 		}
 		if p.hasCursor && id == p.lastID {
-			return fmt.Errorf("b24gosdk: Scan(%s): %w: the last row's %s is still %s after filtering on >%s; the method ignored the generated filter",
-				p.method, ErrCursorStalled, p.resIDField, id, p.reqIDField)
+			return fmt.Errorf("b24gosdk: Scan(%s): %w: the last row's %s is still %s after filtering on %s%s; the method ignored the generated filter",
+				p.method, ErrCursorStalled, p.resIDField, id, p.bound(), p.reqIDField)
 		}
 		p.lastID, p.hasCursor = id, true
 		return nil
