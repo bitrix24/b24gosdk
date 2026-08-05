@@ -56,6 +56,7 @@ type Pager struct {
 	orderStyle orderStyle
 	descending bool
 	pageSize   int
+	callOpts   []CallOption
 
 	start     int
 	lastID    string
@@ -152,6 +153,24 @@ func WithPageSize(n int) PageOption {
 	}
 }
 
+// WithCallOptions applies CallOptions to every request the walk makes.
+//
+// A walk issues one call per page and gives the caller no way to reach those
+// calls, so anything expressed as a CallOption is otherwise unreachable inside
+// it. The one that matters today is WithTimeout: a walk takes a single ctx for
+// the whole loop, so without this the only choice is a deadline on the entire
+// export or no bound at all on a page that stalls.
+//
+//	pager, err := client.Core().Scan("crm.deal.list", nil,
+//		b24gosdk.WithCallOptions(b24gosdk.WithTimeout(30*time.Second)))
+//
+// A walk stays idempotent whatever is passed here: it applies WithIdempotent
+// first, and no option withdraws it. Paging is a read, and a page abandoned
+// after a dropped connection would end a 200-page scan the caller cannot resume.
+func WithCallOptions(opts ...CallOption) PageOption {
+	return func(p *Pager) { p.callOpts = append(p.callOpts, opts...) }
+}
+
 // Pages walks a list method with the server's own cursor: it sends `start` and
 // echoes back the `next` the server returned, until the server stops returning
 // one.
@@ -217,10 +236,7 @@ func (p *Pager) Next(ctx context.Context) bool {
 		p.err = err
 		return false
 	}
-	// A list walk is a read, so a page may be replayed after an ambiguous
-	// failure. Without this a single dropped connection at page 40 abandons a
-	// 200-page scan, and the caller has no way to resume it.
-	res, err := p.core.Call(ctx, p.method, params, WithIdempotent())
+	res, err := p.core.Call(ctx, p.method, params, p.callOptions()...)
 	if err != nil {
 		p.err = err
 		return false
@@ -237,6 +253,22 @@ func (p *Pager) Next(ctx context.Context) bool {
 	p.page, p.rows = res, rows
 	p.count += len(rows)
 	return true
+}
+
+// callOptions is what every page request is sent with.
+//
+// WithIdempotent comes FIRST and unconditionally: a list walk is a read, so a
+// page may be replayed after an ambiguous failure, and without it one dropped
+// connection at page 40 abandons a 200-page scan the caller has no way to
+// resume. The caller's options are appended, which lets them add to the walk
+// but not take that away.
+func (p *Pager) callOptions() []CallOption {
+	if len(p.callOpts) == 0 {
+		return []CallOption{WithIdempotent()}
+	}
+	out := make([]CallOption, 0, len(p.callOpts)+1)
+	out = append(out, WithIdempotent())
+	return append(out, p.callOpts...)
 }
 
 // pageParams builds the parameters for the next request in a map the SDK owns.

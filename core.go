@@ -176,6 +176,7 @@ type CallOption func(*callConfig)
 
 type callConfig struct {
 	idempotent bool
+	timeout    time.Duration
 }
 
 // WithIdempotent declares that repeating this call cannot change the outcome, so
@@ -204,6 +205,37 @@ func WithIdempotent() CallOption {
 	return func(c *callConfig) { c.idempotent = true }
 }
 
+// WithTimeout bounds ONE call: everything the SDK does to answer it, retries
+// and their backoff included, and a token renewal if one turns out to be
+// needed.
+//
+// # Why a per-call timeout, when a context already exists
+//
+// Because inside a walk there is no per-call context to set. Pages and Scan take
+// one ctx for the whole loop and issue a request per page, so bounding that ctx
+// bounds the ENTIRE export — a 200-page scan then has to guess its own total
+// duration up front — while leaving it unbounded lets one hung page hang the
+// export forever. There is no way to say "this export may take as long as it
+// takes, but no single page may stall for more than 30s" without an option that
+// travels down to the individual call. That is what this is for, and it reaches
+// a walk through WithCallOptions.
+//
+//	pager, err := client.Core().Scan("crm.deal.list", nil,
+//		b24gosdk.WithCallOptions(b24gosdk.WithTimeout(30*time.Second)))
+//
+// A client-wide bound already exists and is a different thing:
+// WithHTTPClient(&http.Client{Timeout: d}) limits each HTTP request separately,
+// so a call retried three times can still take 3d. This limits the call.
+//
+// A timeout that fires ends the call with context.DeadlineExceeded, which — like
+// any ambiguous failure — does NOT say whether the portal ran it. Do not treat
+// it as "nothing happened" for a write.
+//
+// Zero or negative means no bound, which is the default.
+func WithTimeout(d time.Duration) CallOption {
+	return func(c *callConfig) { c.timeout = d }
+}
+
 func newCallConfig(opts []CallOption) callConfig {
 	var cc callConfig
 	for _, o := range opts {
@@ -224,6 +256,15 @@ func (c *Core) Call(ctx context.Context, method string, params any, opts ...Call
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
 	cc := newCallConfig(opts)
+	if cc.timeout > 0 {
+		// Derived once, so the bound covers the whole call: the attempt, its
+		// retries, and a token renewal and replay if one is needed. A deadline
+		// re-derived per attempt would let a call with three retries take three
+		// times what the caller asked for.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cc.timeout)
+		defer cancel()
+	}
 
 	token := c.AccessToken()
 	res, err := c.callJSON(ctx, method, params, token, cc.idempotent)
