@@ -403,3 +403,175 @@ func TestBatchAcceptsStructParams(t *testing.T) {
 		t.Errorf("struct params encoded as %q", line)
 	}
 }
+
+// rawBatchServer captures the request body BYTE FOR BYTE.
+//
+// Decoding into a map — which the other batch tests do, and which is enough for
+// them — destroys the very thing these tests are about: a Go map has no order.
+func rawBatchServer(t *testing.T, reply string, body *[]byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		*body = b
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, reply)
+	}))
+}
+
+// cmdOrderOf lists the command ids in the order they appear in the JSON, which
+// is the order the server runs them in.
+func cmdOrderOf(t *testing.T, body []byte) []string {
+	t.Helper()
+	var envelope struct {
+		Cmd json.RawMessage `json:"cmd"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("request body is not JSON: %v (%s)", err, body)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(envelope.Cmd)))
+	if _, err := dec.Token(); err != nil { // the opening {
+		t.Fatalf("cmd is not a JSON object: %v (%s)", err, envelope.Cmd)
+	}
+	var ids []string
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			t.Fatalf("read key: %v", err)
+		}
+		ids = append(ids, key.(string))
+		var discard json.RawMessage
+		if err := dec.Decode(&discard); err != nil {
+			t.Fatalf("read value: %v", err)
+		}
+	}
+	return ids
+}
+
+// A batch must reach the wire in SUBMISSION order, whatever the ids are called.
+//
+// The server runs the commands in the order they appear in the JSON. Held in a
+// Go map they are written out SORTED, so a named command that sorts early runs
+// before the commands that produce what it references. This is the shape that
+// found it on a live portal: crm.address.add named after its address type, added
+// last, executed first, and failed with "ENTITY_ID is not defined or invalid"
+// because the requisite its $result pointed at did not exist yet.
+func TestBatchKeepsSubmissionOrderWhateverTheIDsSortAs(t *testing.T) {
+	var body []byte
+	srv := rawBatchServer(t, `{"result":{"result":{}}}`, &body)
+	defer srv.Close()
+
+	b := NewBatch()
+	b.Halt = true
+	contact, err := b.Add("crm.contact.add", map[string]any{"fields": map[string]any{"NAME": "X"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := Ref(contact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requisite, err := b.Add("crm.requisite.add", map[string]any{
+		"fields": map[string]any{"ENTITY_ID": ref},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqRef, err := Ref(requisite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "address_11" sorts BEFORE "cmd1" — the whole point.
+	if err := b.AddAs("address_11", "crm.address.add", map[string]any{
+		"fields": map[string]any{"ENTITY_ID": reqRef},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewClient(srv.URL).Core().CallBatch(context.Background(), b); err != nil {
+		t.Fatalf("CallBatch: %v", err)
+	}
+
+	got := cmdOrderOf(t, body)
+	want := []string{"cmd1", "cmd2", "address_11"}
+	if len(got) != len(want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sent %v, want %v: a consumer runs before its producer", got, want)
+		}
+	}
+}
+
+// Auto-generated ids hide the same bug until the TENTH command, because "cmd10"
+// sorts before "cmd2". A chain of ten or more would break with ids the caller
+// never chose and cannot see.
+func TestBatchAutoIDsSurviveTheTenthCommand(t *testing.T) {
+	var body []byte
+	srv := rawBatchServer(t, `{"result":{"result":{}}}`, &body)
+	defer srv.Close()
+
+	b := NewBatch()
+	var want []string
+	for i := 1; i <= 12; i++ {
+		id, err := b.Add("crm.deal.add", map[string]any{"fields": map[string]any{"TITLE": "d"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, string(id))
+	}
+
+	if _, err := NewClient(srv.URL).Core().CallBatch(context.Background(), b); err != nil {
+		t.Fatalf("CallBatch: %v", err)
+	}
+
+	got := cmdOrderOf(t, body)
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("sent %v,\nwant %v", got, want)
+		}
+	}
+}
+
+// Chunking must not reorder either: each chunk is its own request, and the
+// commands inside it keep the order they were added in.
+func TestBatchChunksKeepOrderWithinEachRequest(t *testing.T) {
+	var bodies [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, b)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"result":{"result":{}}}`)
+	}))
+	defer srv.Close()
+
+	b := NewBatch()
+	var want []string
+	for i := 0; i < MaxBatchCommands+5; i++ {
+		id, err := b.Add("crm.deal.add", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, string(id))
+	}
+
+	if _, err := NewClient(srv.URL).Core().CallBatchChunked(context.Background(), b); err != nil {
+		t.Fatalf("CallBatchChunked: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("sent %d requests, want 2", len(bodies))
+	}
+
+	var got []string
+	for _, body := range bodies {
+		got = append(got, cmdOrderOf(t, body)...)
+	}
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("sent %v,\nwant %v", got, want)
+		}
+	}
+}
