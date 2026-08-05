@@ -2,6 +2,7 @@ package b24gosdk
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -226,5 +227,131 @@ func TestMultifieldSerialisesDecodedID(t *testing.T) {
 	const want = `{"PHONE":[{"DELETE":"Y","ID":55}]}`
 	if string(b) != want {
 		t.Errorf("marshalled = %s, want %s", b, want)
+	}
+}
+
+// Kind must recognise every shape a Bitrix24 field is known to arrive in, and
+// the reason each row is here is a real portal answer, not a JSON textbook.
+//
+// The pairs that matter: an object and an array for the SAME product property
+// (single-value against multiple), which is the case that makes a fixed decode
+// target wrong half the time; and the four spellings of "empty", which IsEmpty
+// collapses into one answer and Kind must keep apart — a caller that got null
+// has no value, a caller that got "" has a scalar the property was reclassified
+// into.
+func TestKindNamesTheShapesThePortalSends(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		want Kind
+	}{
+		{"multiple property: array of values", `[{"value":"1","valueId":"7"}]`, KindArray},
+		{"single-value property: one object", `{"value":"1","valueId":"7"}`, KindObject},
+		{"list result wrapped in a key", `{"products":[]}`, KindObject},
+		{"BoolEnum reclassification: bare scalar", `"N"`, KindString},
+		{"unset field as null", `null`, KindNull},
+		{"unset field as empty string", `""`, KindString},
+		{"unset field as false", `false`, KindBool},
+		{"unset collection as []", `[]`, KindArray},
+		{"unset collection as {}", `{}`, KindObject},
+		{"id as a number", `6687`, KindNumber},
+		{"negative number", `-1`, KindNumber},
+		{"float", `1.5`, KindNumber},
+		{"true", `true`, KindBool},
+
+		// Nothing at all, which is what an absent map entry hands over.
+		{"no value", ``, KindInvalid},
+		{"whitespace only", "  \n\t", KindInvalid},
+
+		// A leading n/t/f is not enough: these must not pass as null or bool,
+		// because the caller would then skip the field instead of reporting a
+		// response it cannot read.
+		{"not the null literal", `nul`, KindInvalid},
+		{"not the true literal", `truthy`, KindInvalid},
+		{"not the false literal", `false,`, KindInvalid},
+		{"not JSON at all", `<html>`, KindInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Result(tc.in).Kind(); got != tc.want {
+				t.Errorf("Kind(%s) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// Leading and trailing whitespace comes with any pretty-printed body, and must
+// not change the answer.
+func TestKindIgnoresSurroundingWhitespace(t *testing.T) {
+	if got := Result("  \n {\"a\":1}\t ").Kind(); got != KindObject {
+		t.Errorf("Kind = %v, want %v", got, KindObject)
+	}
+}
+
+// The point of Kind is choosing a decode target, so the test that matters is
+// that the chosen target actually works on the value that produced it. This is
+// the productProperty dispatch from the catalog tutorial, in miniature.
+func TestKindDrivesTheDecodeItPromises(t *testing.T) {
+	type value struct {
+		Value string `json:"value"`
+	}
+	decode := func(raw json.RawMessage) ([]value, error) {
+		switch Result(raw).Kind() {
+		case KindArray:
+			var vs []value
+			return vs, json.Unmarshal(raw, &vs)
+		case KindObject:
+			var v value
+			err := json.Unmarshal(raw, &v)
+			return []value{v}, err
+		case KindNull:
+			return nil, nil
+		default:
+			return nil, errUnexpectedShape
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want int
+	}{
+		{"multiple", `[{"value":"a"},{"value":"b"}]`, 2},
+		{"single", `{"value":"a"}`, 1},
+		{"unset", `null`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decode(json.RawMessage(tc.in))
+			if err != nil {
+				t.Fatalf("decode(%s): %v", tc.in, err)
+			}
+			if len(got) != tc.want {
+				t.Errorf("decoded %d values, want %d", len(got), tc.want)
+			}
+		})
+	}
+
+	if _, err := decode(json.RawMessage(`"N"`)); err == nil {
+		t.Error("a reclassified scalar decoded as a value list; it must be reported")
+	}
+}
+
+var errUnexpectedShape = errors.New("b24gosdk: unexpected shape")
+
+// A Kind must print its name: it reaches the user through error messages built
+// by the caller, and "unexpected shape 5" tells nobody anything.
+func TestKindPrintsItsName(t *testing.T) {
+	for k, want := range map[Kind]string{
+		KindInvalid: "invalid",
+		KindNull:    "null",
+		KindBool:    "bool",
+		KindNumber:  "number",
+		KindString:  "string",
+		KindArray:   "array",
+		KindObject:  "object",
+		Kind(200):   "invalid",
+	} {
+		if got := k.String(); got != want {
+			t.Errorf("Kind(%d).String() = %q, want %q", uint8(k), got, want)
+		}
 	}
 }
