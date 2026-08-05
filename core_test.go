@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -278,5 +280,102 @@ func TestOptions(t *testing.T) {
 	}
 	if core.BaseURL() != "https://x/rest/" {
 		t.Errorf("BaseURL = %q, want normalized", core.BaseURL())
+	}
+}
+
+// WithTimeout must bound the call the caller marked, and nothing else.
+func TestWithTimeoutEndsACallThatStalls(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond): // far past the 50ms bound
+		case <-r.Context().Done(): // the client hung up, which is the point
+		}
+		io.WriteString(w, `{"result":true}`)
+	}))
+	defer srv.Close()
+
+	core := NewClient(srv.URL).Core()
+	ctx := context.Background()
+
+	_, err := core.Call(ctx, "crm.deal.get", nil, WithTimeout(50*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline", err)
+	}
+
+	// The caller's context must be untouched: the bound belongs to the call, so
+	// a timed-out page must not poison the walk or the request it came from.
+	if err := ctx.Err(); err != nil {
+		t.Errorf("the caller's context was cancelled by the call: %v", err)
+	}
+}
+
+// The bound covers the RETRIES, not just one attempt.
+//
+// QUERY_LIMIT_EXCEEDED is retried unconditionally with a one-second backoff, so
+// four attempts take over three seconds. A caller who asked for 50ms must get an
+// answer at 50ms — which only happens if the deadline reaches the sleep between
+// attempts as well as the request itself.
+func TestWithTimeoutCoversTheRetryBackoff(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"error":"QUERY_LIMIT_EXCEEDED","error_description":"too many"}`)
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	_, err := NewClient(srv.URL).Core().Call(context.Background(), "crm.deal.list", nil,
+		WithTimeout(50*time.Millisecond))
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline", err)
+	}
+	if elapsed > time.Second {
+		t.Errorf("call took %v: the deadline did not reach the backoff sleep", elapsed)
+	}
+	if n := atomic.LoadInt32(&attempts); n != 1 {
+		t.Errorf("attempts = %d, want 1: the deadline fired during the first backoff", n)
+	}
+}
+
+// Without the option there is no per-call bound. A call that simply takes a
+// while must still succeed, or the option would have changed the default for
+// everyone.
+func TestCallHasNoDeadlineOfItsOwnByDefault(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		io.WriteString(w, `{"result":true}`)
+	}))
+	defer srv.Close()
+
+	if _, err := NewClient(srv.URL).Core().Call(context.Background(), "crm.deal.get", nil); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+}
+
+// A deadline the CALLER already set must not be widened by a longer WithTimeout:
+// the two bounds compose, and the earlier one wins.
+func TestWithTimeoutDoesNotOutliveTheCallersDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-r.Context().Done():
+		}
+		io.WriteString(w, `{"result":true}`)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := NewClient(srv.URL).Core().Call(ctx, "crm.deal.get", nil, WithTimeout(time.Hour))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("call took %v: the caller's deadline was overridden", elapsed)
 	}
 }
