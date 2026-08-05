@@ -72,6 +72,16 @@ Reading a result:
     raw, ok  = b24.UnwrapFold(res.Result, "UF_TASK_WEBDAV_FILES") // ufTaskWebdavFiles
     if b24.IsEmpty(raw) { … }                   // null / "" / false / [] / {}
 
+    switch b24.Result(raw).Kind() { case b24.KindArray, b24.KindObject: … }
+
+`Kind` is the question `IsEmpty` does not answer. ONE field answers with more
+than one SHAPE, and which one you get depends on the DATA: a single-value
+product property arrives as an object and a multiple one as an array of the
+same objects. Ask before you decode, or half the portal's answers become
+"cannot unmarshal object into Go value of type []T". Kinds: `KindNull`,
+`KindBool`, `KindNumber`, `KindString`, `KindArray`, `KindObject`,
+`KindInvalid`.
+
 Walking a list:
 
     p, err := client.Core().Pages("crm.deal.list", map[string]any{
@@ -90,6 +100,21 @@ Walking a list:
     // as the first one:
     p, err = client.Core().Scan("crm.deal.list", nil)
 
+    // Newest first, and a bound on ONE page rather than on the whole export
+    // (a walk takes one ctx for the entire loop, so that is the only way to
+    // say "as long as it takes, but no single page may hang"):
+    p, err = client.Core().Scan("crm.deal.list", nil,
+        b24.WithDescending(),
+        b24.WithCallOptions(b24.WithTimeout(30*time.Second)))
+
+Do NOT reverse a Scan by writing `order` yourself. A descending scan has TWO
+halves — order DESC AND filter `<id` — and flipping only the order asks for rows
+above the newest one already seen. There are none, so the walk stops after page
+one and reports a complete export. `WithDescending` flips both.
+
+`b24.Params` is `map[string]any`, and it is an alias, so the two spellings mix
+freely inside one nested literal.
+
 Batch, chained (`$result` feeds one command's result into the next):
 
     b := b24.NewBatch()
@@ -101,6 +126,12 @@ Batch, chained (`$result` feeds one command's result into the next):
     })
     res, err := client.Core().CallBatch(ctx, b)
     raw, err := res.Get("c")
+
+Commands run in the order they were ADDED, whatever the ids are called — that is
+what makes a chain work. `res.Get(id)` hands back the command's raw result;
+per-command `next`/`total` do NOT travel inside it, because the server lifts
+them into sections of their own: read `res.Next[id]` / `res.Total[id]`, and it
+is the KEY'S PRESENCE that means "there is more" (next:0 is a real offset).
 
 Batch, many INDEPENDENT commands (this is the one that chunks):
 
