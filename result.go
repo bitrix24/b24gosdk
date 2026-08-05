@@ -107,6 +107,126 @@ func IsEmpty(raw json.RawMessage) bool {
 	}
 }
 
+// Result is a raw JSON value from a response, with the shape question attached.
+//
+// json.RawMessage converts into it, so it is reached by conversion at the point
+// the question comes up rather than by changing what a call returns:
+//
+//	switch b24gosdk.Result(raw).Kind() {
+//	case b24gosdk.KindArray:
+//		…
+//	}
+type Result []byte
+
+// Kind names the JSON shape of a value.
+type Kind uint8
+
+// The JSON shapes, plus KindInvalid for a value that is not JSON at all.
+const (
+	KindInvalid Kind = iota
+	KindNull
+	KindBool
+	KindNumber
+	KindString
+	KindArray
+	KindObject
+)
+
+// String renders a Kind for an error message.
+func (k Kind) String() string {
+	switch k {
+	case KindNull:
+		return "null"
+	case KindBool:
+		return "bool"
+	case KindNumber:
+		return "number"
+	case KindString:
+		return "string"
+	case KindArray:
+		return "array"
+	case KindObject:
+		return "object"
+	default:
+		return "invalid"
+	}
+}
+
+// Kind reports the JSON shape of the value.
+//
+// # Why this exists
+//
+// One Bitrix24 field answers with more than one shape, and which one you get
+// depends on the DATA rather than on the method. A single-value product
+// property comes back as an object and a multiple one as an array of the same
+// objects; a list result is an array until the method wraps it in an object;
+// and a single-value list property that has only one list value is silently
+// reclassified as a Yes/No field, whose value arrives as the bare string "N".
+// Decoding without asking first turns each of those into "cannot unmarshal
+// object into Go value of type []T" — an error about Go, at the wrong layer,
+// for a portal fact.
+//
+// Kind is the question IsEmpty does not answer. IsEmpty says whether anything
+// is there, across the five ways Bitrix24 spells emptiness; Kind says what is
+// there, so the right decode can be chosen:
+//
+//	switch b24gosdk.Result(raw).Kind() {
+//	case b24gosdk.KindArray:
+//		err = json.Unmarshal(raw, &values)
+//	case b24gosdk.KindObject:
+//		var one value
+//		err = json.Unmarshal(raw, &one)
+//		values = []value{one}
+//	case b24gosdk.KindNull:
+//		values = nil
+//	default:
+//		err = fmt.Errorf("%s came back as a %v", field, b24gosdk.Result(raw).Kind())
+//	}
+//
+// # It reads the leading token, and does not validate
+//
+// Kind answers from the first token, so a truncated array still reports
+// KindArray. That is deliberate: the decode that follows is the validator and
+// reports malformed input with a position, which a shape check cannot. What
+// Kind guarantees is the dispatch — that json.Unmarshal is handed a target that
+// matches what actually arrived. The three literals are matched WHOLE, so a
+// value beginning with n, t or f but spelling something else is KindInvalid
+// rather than a null or a bool.
+func (r Result) Kind() Kind {
+	s := trimJSONSpace(r)
+	if len(s) == 0 {
+		return KindInvalid
+	}
+	switch s[0] {
+	case '{':
+		return KindObject
+	case '[':
+		return KindArray
+	case '"':
+		return KindString
+	case 'n':
+		return literalKind(s, "null", KindNull)
+	case 't':
+		return literalKind(s, "true", KindBool)
+	case 'f':
+		return literalKind(s, "false", KindBool)
+	case '-':
+		return KindNumber
+	default:
+		if s[0] >= '0' && s[0] <= '9' {
+			return KindNumber
+		}
+		return KindInvalid
+	}
+}
+
+func literalKind(s []byte, want string, k Kind) Kind {
+	if string(s) == want {
+		return k
+	}
+	return KindInvalid
+}
+
 func objectOf(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	s := trimJSONSpace(raw)
 	if len(s) == 0 || s[0] != '{' {
