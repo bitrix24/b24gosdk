@@ -44,9 +44,35 @@ type Cmd struct {
 
 // Batch is a set of REST calls executed by the server in one request.
 //
-// One batch costs ONE rate-limit token instead of one per command, which is the
-// whole reason it exists: fifty creates through Call spend fifty tokens and take
-// fifty round trips.
+// One batch costs ONE token of the FREQUENCY limit instead of one per command,
+// which is the whole reason it exists: fifty creates through Call spend fifty
+// tokens and take fifty round trips.
+//
+// # What it does not save
+//
+// The work. The portal still runs all fifty commands, one after another, and
+// still charges their execution time against the RESOURCE-INTENSITY limit
+// (the `operating` seconds in a response's time block). That counter is kept per
+// method, and a batch is charged on its own — so watching crm.deal.add's
+// counter after a batch of fifty adds shows almost nothing, and the cost is
+// nonetheless there. Batching many writes moves the pressure from one limit to
+// the other; it does not remove it.
+//
+// # How long it takes
+//
+// As long as the sum. The commands run sequentially inside ONE HTTP request:
+// 50 crm.deal.add measured at 28-32 seconds on a live portal, roughly 0.6s each,
+// with the first command finishing half a minute before the last.
+//
+// That is longer than most default timeouts, and the failure it produces is the
+// expensive kind. An http.Client{Timeout: 30 * time.Second} cuts the connection
+// AFTER the portal has already created part of the deals, which is an ambiguous
+// failure — the SDK does not replay it, because replaying would create them
+// twice — and the identifiers of everything that WAS created go with it.
+//
+// So bound a batch of writes by what it will actually take: the ctx passed to
+// CallBatch, and an http.Client timeout above the expected total (the SDK's
+// default client has none, which is why this bites only those who set one).
 //
 // Commands run in submission order, so a later command can reference an earlier
 // one's result through Ref.
@@ -328,6 +354,11 @@ func (e *BatchError) sortedIDs() []CmdID {
 // err is non-nil when the call itself failed, AND when any command failed — in
 // the latter case as a *BatchError, with the result still returned so the
 // commands that succeeded are not lost.
+//
+// One request, but not a quick one: the commands run sequentially on the portal,
+// so a batch of writes holds the connection for the sum of their durations —
+// half a minute for 50 crm.deal.add. Give ctx a deadline that fits, and see
+// Batch for what a timeout that fires costs.
 func (c *Core) CallBatch(ctx context.Context, b *Batch) (*BatchResult, error) {
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")

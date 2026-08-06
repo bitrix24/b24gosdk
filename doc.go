@@ -59,15 +59,21 @@
 //
 // # Batch
 //
-// Up to 50 calls travel in one request, for one rate-limit token instead of
-// fifty, through Batch and CallBatch; Ref feeds one command's result into the
-// parameters of the next, and commands run in the order they were added.
-// CallBatchChunked splits many INDEPENDENT commands at the server's limit — a
-// $result reference cannot cross that boundary.
+// Up to 50 calls travel in one request, for one token of the FREQUENCY limit
+// instead of fifty, through Batch and CallBatch; Ref feeds one command's result
+// into the parameters of the next, and commands run in the order they were
+// added. CallBatchChunked splits many INDEPENDENT commands at the server's
+// limit — a $result reference cannot cross that boundary.
 //
 //	b := b24gosdk.NewBatch()
 //	b.AddAs("c", "crm.contact.add", map[string]any{"fields": fields})
 //	res, err := client.Core().CallBatch(ctx, b)
+//
+// What a batch does not save is the work: the commands run sequentially on the
+// portal, their execution time is still charged to the resource-intensity limit,
+// and one request is not a quick one — 50 crm.deal.add take half a minute inside
+// it. A client timeout shorter than that cuts the connection after part of the
+// entities exist, and their ids are lost with the response. See Batch.
 //
 // A batch failure is PARTIAL: the server answers HTTP 200 with per-command
 // errors, so BatchError carries the result alongside them and it must not be
