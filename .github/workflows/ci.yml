@@ -11,11 +11,32 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+
+    # Two versions, because "it compiles here" is not the claim the module
+    # makes. go.mod declares the MINIMUM Go this SDK supports, and that is what
+    # someone on an older toolchain will actually build with; stable is what
+    # everyone else runs, and it is where a new vet check or a changed stdlib
+    # default shows up first.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An empty go-version makes setup-go fall back to go-version-file, so
+          # the minimum stays tied to go.mod instead of drifting from a literal
+          # repeated here.
+          - name: go.mod (minimum)
+            go-version: ""
+          - name: stable
+            go-version: stable
+
+    name: check (${{ matrix.name }})
+
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
+          go-version: ${{ matrix.go-version }}
           go-version-file: go.mod
 
       - name: Build

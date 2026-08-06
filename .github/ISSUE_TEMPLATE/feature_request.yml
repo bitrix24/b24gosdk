@@ -1,0 +1,36 @@
+name: Предложение
+description: Чего в SDK не хватило
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Сначала стоит проверить: **обёртки на конкретные методы REST в этот SDK
+        не добавляются.** Любой метод вызывается по имени через `Core().Call`,
+        поэтому метод, выпущенный Битрикс24 сегодня, доступен сегодня же.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу вы решали
+      description: |
+        Что вы писали, когда упёрлись. Код, который пришлось написать в обход, —
+        самый сильный аргумент: он показывает, чего не хватает, лучше любого
+        описания.
+      render: go
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Что предлагаете
+      description: Как это могло бы выглядеть в вызывающем коде.
+      render: go
+
+  - type: checkboxes
+    id: additive
+    attributes:
+      label: Совместимость
+      options:
+        - label: Предложение аддитивно — не меняет существующие сигнатуры

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Имена и параметры методов REST
+    url: https://apidocs.bitrix24.ru/
+    about: Их в SDK нет намеренно — вызов универсален. Точные имена и параметры в официальной документации.
+  - name: Уязвимость в безопасности
+    url: https://github.com/bitrix24/b24gosdk/security/advisories/new
+    about: Не открывайте публичный issue — сообщите приватно.
