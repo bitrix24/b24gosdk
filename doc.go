@@ -47,6 +47,10 @@
 //	}
 //	return p.Err()
 //
+// Pager.Take bounds a walk by a row count. It is not sugar: a break inside the
+// inner loop leaves the outer condition — a call to the portal — to be evaluated
+// again, so "the first 45" written by hand fetches a page it never reads.
+//
 // # Reading a result
 //
 // Unwrap strips the single-key object many methods wrap their payload in;
