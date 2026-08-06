@@ -28,17 +28,62 @@
 //	res, err := client.Core().Call(ctx, "crm.deal.list", params)
 //
 // Call returns the pagination metadata of list methods as well; CallJSON
-// returns just the result, and CallMultipart uploads files.
+// returns just the result, and CallMultipart uploads files. Params is a shorter
+// name for the map[string]any those parameters travel in.
+//
+// # Walking a list
+//
+// Pages follows the server's own cursor; Scan pages by id instead, so a deep
+// page of a large export costs the same as the first one. Both are safer than
+// hand-rolling the loop: the ABSENCE of next ends a list (next:0 is a real
+// offset), a method that ignores the cursor is caught rather than looped
+// forever, and an error surfaces from Err after the loop instead of vanishing.
+//
+//	p, err := client.Core().Scan("crm.deal.list", nil,
+//		b24gosdk.WithDescending(),                                   // newest first
+//		b24gosdk.WithCallOptions(b24gosdk.WithTimeout(30*time.Second))) // bound ONE page
+//	for p.Next(ctx) {
+//		for _, row := range p.Rows() { … }
+//	}
+//	return p.Err()
+//
+// # Reading a result
+//
+// Unwrap strips the single-key object many methods wrap their payload in;
+// UnwrapFold does it when the portal renamed the field; Keys shows what
+// actually came back. IsEmpty answers whether anything is there, across the
+// five ways Bitrix24 spells emptiness, and Result.Kind answers what is there —
+// one field arrives as an object or as an array depending on the DATA, so the
+// shape is worth asking about before choosing a decode target. ID decodes an
+// identifier whether it arrives as a number or as a quoted number.
+//
+// # Batch
 //
 // Up to 50 calls travel in one request, for one rate-limit token instead of
 // fifty, through Batch and CallBatch; Ref feeds one command's result into the
-// parameters of the next. CallBatchChunked splits many INDEPENDENT commands at
-// the server's limit — a $result reference cannot cross that boundary.
+// parameters of the next, and commands run in the order they were added.
+// CallBatchChunked splits many INDEPENDENT commands at the server's limit — a
+// $result reference cannot cross that boundary.
 //
 //	b := b24gosdk.NewBatch()
 //	b.AddAs("c", "crm.contact.add", map[string]any{"fields": fields})
 //	res, err := client.Core().CallBatch(ctx, b)
 //
-// Errors reported by the API are returned as *APIError, so a specific code can
-// be matched with errors.As. Rate limit errors are retried by the SDK itself.
+// A batch failure is PARTIAL: the server answers HTTP 200 with per-command
+// errors, so BatchError carries the result alongside them and it must not be
+// discarded. Per-command next and total live in BatchResult.Next and .Total,
+// not inside each command's result.
+//
+// # Errors
+//
+// Errors reported by the API are returned as *APIError. Match a code with
+// errors.Is and the ErrorCode constants, never with == on a string. Retry is
+// decided by "did the request execute?", not by "was it transient?", so an
+// ambiguous failure is replayed only for a call marked WithIdempotent.
+//
+// # Testing, and writing integrations with an AI agent
+//
+// Package b24test provides a fake portal and wire fixtures, so an integration
+// is tested without a network or a real portal. llms.txt in the repository
+// root is an entry point for an AI coding agent writing an integration.
 package b24gosdk
