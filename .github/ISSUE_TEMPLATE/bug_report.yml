@@ -1,0 +1,47 @@
+name: Ошибка
+description: SDK ведёт себя не так, как написано в документации
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Не вставляйте сюда URL вебхука и токены.** Путь вебхука — это полный
+        доступ к порталу; issue публичный. Замените секрет на `…`.
+
+        Если это уязвимость — не открывайте issue, см. [SECURITY.md](../blob/main/SECURITY.md).
+
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: И что вы ожидали вместо этого.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Как воспроизвести
+      description: |
+        Минимальный код, который это показывает. Если ошибка проявляется только
+        на портале, назовите метод REST и форму ответа — она чаще всего и есть
+        причина.
+      render: go
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Версии
+      description: SDK и Go.
+      placeholder: b24gosdk v0.2.0, go1.22.5
+    validations:
+      required: true
+
+  - type: textarea
+    id: error
+    attributes:
+      label: Текст ошибки
+      description: Полностью, вместе с кодом ошибки портала, если он есть.
+      render: text
