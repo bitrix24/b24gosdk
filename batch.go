@@ -1,6 +1,7 @@
 package b24gosdk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -135,7 +136,7 @@ func (b *Batch) Chunks() []*Batch {
 
 // params renders the batch as the `batch` call's parameters.
 func (b *Batch) params() (map[string]any, error) {
-	cmd := make(map[string]any, len(b.cmds))
+	cmd := make(cmdMap, 0, len(b.cmds))
 	for _, c := range b.cmds {
 		m, err := paramsAsMap(c.Params)
 		if err != nil {
@@ -147,9 +148,63 @@ func (b *Batch) params() (map[string]any, error) {
 		}
 		// "user.current?" — the separator is unconditional, exactly as CRest
 		// emits it; parse_str reads an empty query as no params.
-		cmd[string(c.ID)] = c.Method + "?" + q
+		cmd = append(cmd, cmdEntry{ID: c.ID, Call: c.Method + "?" + q})
 	}
 	return map[string]any{"halt": b.Halt, "cmd": cmd}, nil
+}
+
+// cmdMap is the `cmd` object of a batch request. It exists to keep the commands
+// in SUBMISSION order on the wire.
+//
+// # Why not a plain map
+//
+// The server runs the commands in the order they appear in the JSON, and
+// encoding/json writes a Go map with its keys SORTED. A plain map therefore
+// reorders the batch alphabetically by command id, and a CHAINED batch then runs
+// a consumer before its producer, with $result[…] pointing at nothing.
+//
+// It hides well. Auto-generated ids are cmd1, cmd2, cmd3 …, which sort into
+// submission order — until the tenth, because "cmd10" sorts before "cmd2". A
+// named command breaks it at once: AddAs("address_11", …) added after two
+// auto-named producers runs FIRST, because "address_11" < "cmd1". That is how
+// this was found — on a portal, as "ENTITY_ID is not defined or invalid" from a
+// command whose ENTITY_ID was a $result reference to a requisite that had not
+// been created yet.
+//
+// And it fails destructively rather than loudly. With Halt the batch stops with
+// a confusing complaint from the consumer about a parameter it was never given.
+// WITHOUT Halt the server does not treat an unresolved $result as an error at
+// all: it substitutes the placeholder TEXT as a literal value, and the consumer
+// commits a row built from that.
+type cmdMap []cmdEntry
+
+type cmdEntry struct {
+	ID   CmdID
+	Call string
+}
+
+// MarshalJSON writes a JSON object whose members keep the slice's order.
+func (c cmdMap) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, e := range c {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		key, err := json.Marshal(string(e.ID))
+		if err != nil {
+			return nil, err
+		}
+		call, err := json.Marshal(e.Call)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(key)
+		buf.WriteByte(':')
+		buf.Write(call)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
 }
 
 // paramsAsMap normalises a command's params to the map the query encoder needs.
