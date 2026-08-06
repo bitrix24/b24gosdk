@@ -343,6 +343,21 @@ func rowsWithIDs(from, to int) string {
 	return out
 }
 
+// rowsDescending is rowsWithIDs the other way round, for a descending walk:
+// the boundary id a descending scan filters on is the SMALLEST on the page,
+// which only shows up if the rows arrive in the order the portal would send
+// them.
+func rowsDescending(from, to int) string {
+	out := ""
+	for i := from; i >= to; i-- {
+		if i < from {
+			out += ","
+		}
+		out += `{"ID":"` + itoa(i) + `"}`
+	}
+	return out
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"
@@ -353,4 +368,135 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// A descending Scan must flip BOTH halves of its window.
+//
+// This is the test the option exists for. Reversing only the order gives
+// order DESC + filter ">ID": rows ABOVE the newest one already seen, of which
+// there are none — so the walk returns an empty second page, stops, and reports
+// a complete export that contains only the first page. No error is raised
+// anywhere along that path, which is why it has to be caught here.
+func TestScanDescendingFlipsOrderAndBound(t *testing.T) {
+	var sent []map[string]any
+	srv := pageServer(t, []string{
+		`{"result":[` + rowsDescending(100, 51) + `]}`, // 50 rows, 100 down to 51
+		`{"result":[{"ID":"50"}]}`,                     // a short page ends the scan
+	}, &sent)
+	defer srv.Close()
+
+	p, err := NewClient(srv.URL).Core().Scan("crm.deal.list", nil, WithDescending())
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for p.Next(context.Background()) {
+		total += len(p.Rows())
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if total != 51 {
+		t.Errorf("scanned %d rows, want 51", total)
+	}
+
+	if o, ok := sent[0]["order"].(map[string]any); !ok || o["ID"] != "DESC" {
+		t.Errorf("order = %#v, want ID DESC", sent[0]["order"])
+	}
+	if _, has := sent[0]["filter"]; has {
+		t.Errorf("first scan request already filtered: %#v", sent[0]["filter"])
+	}
+	f, ok := sent[1]["filter"].(map[string]any)
+	if !ok || f["<ID"] != "51" {
+		t.Errorf("second request filter = %#v, want <ID = 51", sent[1]["filter"])
+	}
+	if _, has := f[">ID"]; has {
+		t.Errorf("the ascending bound is still there: %#v", f)
+	}
+}
+
+// In Pages the direction is only the order parameter — the cursor is the
+// server's own — but it must still be the order the caller asked for.
+func TestPagesDescendingSetsTheOrder(t *testing.T) {
+	var sent []map[string]any
+	srv := pageServer(t, []string{`{"result":[{"ID":"9"}]}`}, &sent)
+	defer srv.Close()
+
+	p, err := NewClient(srv.URL).Core().Pages("crm.deal.list", nil, WithDescending())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p.Next(context.Background()) {
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if o, ok := sent[0]["order"].(map[string]any); !ok || o["ID"] != "DESC" {
+		t.Errorf("order = %#v, want ID DESC", sent[0]["order"])
+	}
+}
+
+// The default is unchanged: without the option a scan still runs ascending with
+// the ">" bound. A direction added as an afterthought is exactly the kind of
+// change that quietly reverses every existing export.
+func TestScanStaysAscendingByDefault(t *testing.T) {
+	var sent []map[string]any
+	srv := pageServer(t, []string{
+		`{"result":[` + rowsWithIDs(1, 50) + `]}`,
+		`{"result":[{"ID":"51"}]}`,
+	}, &sent)
+	defer srv.Close()
+
+	p, _ := NewClient(srv.URL).Core().Scan("crm.deal.list", nil)
+	for p.Next(context.Background()) {
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if o, ok := sent[0]["order"].(map[string]any); !ok || o["ID"] != "ASC" {
+		t.Errorf("order = %#v, want ID ASC", sent[0]["order"])
+	}
+	if f, ok := sent[1]["filter"].(map[string]any); !ok || f[">ID"] != "50" {
+		t.Errorf("filter = %#v, want >ID = 50", sent[1]["filter"])
+	}
+}
+
+// A Pages walk that was NOT asked to descend must not have an order forced on
+// it: the caller may be ordering by something else entirely, and the walk has
+// no reason to care.
+func TestPagesLeavesTheOrderAloneByDefault(t *testing.T) {
+	var sent []map[string]any
+	srv := pageServer(t, []string{`{"result":[{"ID":"9"}]}`}, &sent)
+	defer srv.Close()
+
+	p, _ := NewClient(srv.URL).Core().Pages("crm.deal.list", map[string]any{
+		"order": map[string]any{"TITLE": "ASC"},
+	})
+	for p.Next(context.Background()) {
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	o, ok := sent[0]["order"].(map[string]any)
+	if !ok || o["TITLE"] != "ASC" || len(o) != 1 {
+		t.Errorf("order = %#v, want the caller's TITLE ASC untouched", sent[0]["order"])
+	}
+}
+
+// The methods that take SORT/ORDER as top-level parameters must descend through
+// that spelling too, not through an order:{} they ignore.
+func TestDescendingUsesTheTopLevelOrderStyle(t *testing.T) {
+	var sent []map[string]any
+	srv := pageServer(t, []string{`{"result":[{"ID":"9"}]}`}, &sent)
+	defer srv.Close()
+
+	p, _ := NewClient(srv.URL).Core().Scan("user.get", nil, WithDescending())
+	for p.Next(context.Background()) {
+	}
+	if err := p.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if sent[0]["ORDER"] != "DESC" || sent[0]["SORT"] != "ID" {
+		t.Errorf("SORT/ORDER = %#v/%#v, want ID/DESC", sent[0]["SORT"], sent[0]["ORDER"])
+	}
 }
