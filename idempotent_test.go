@@ -180,6 +180,62 @@ func TestPagesRetriesAPageOnAnAmbiguousFailure(t *testing.T) {
 	}
 }
 
+// The SAME list method retries inside a walk and does not through Call — and
+// that must stay true.
+//
+// The asymmetry is the visible edge of the rule the whole SDK rests on: the
+// method is a string, and the SDK does not read intent out of it. A walk is a
+// read by construction — a Pager only ever re-issues the method it was built
+// with — so it marks its own pages. A bare Call has nothing but the text
+// "crm.deal.list", which is not a fact about the call.
+//
+// This test exists to fail if someone closes the gap the easy way, with a rule
+// like "*.list is a read". That change would look like an improvement and pass
+// every other test in this file: the first half here would go green while
+// staying wrong, because a family whose *.list is not a read gets replayed
+// silently, on the side that duplicates. The rule is what is under test, not the
+// convenience.
+func TestTheSameListMethodIsNotGuessedIdempotentFromItsName(t *testing.T) {
+	newServer := func(attempts *int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(attempts, 1) == 1 {
+				w.WriteHeader(http.StatusBadGateway) // ambiguous: did it run?
+				_, _ = w.Write([]byte("<html>gateway</html>"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"result":[{"ID":"1"}]}`))
+		}))
+	}
+
+	// Through Call, with no option: one attempt, and the failure is returned.
+	var direct int32
+	srv := newServer(&direct)
+	defer srv.Close()
+	if _, err := b24.NewClient(srv.URL, b24.WithRetry(fastRetry())).
+		Core().Call(context.Background(), "crm.deal.list", nil); err == nil {
+		t.Fatal("want the ambiguous failure back")
+	}
+	if got := atomic.LoadInt32(&direct); got != 1 {
+		t.Errorf("Call(\"crm.deal.list\") was attempted %d times: the SDK read intent out of the method name", got)
+	}
+
+	// The same method inside a walk: retried, because the walk knows.
+	var walked int32
+	srv2 := newServer(&walked)
+	defer srv2.Close()
+	p, err := b24.NewClient(srv2.URL, b24.WithRetry(fastRetry())).Core().Pages("crm.deal.list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Next(context.Background()) {
+		t.Fatalf("the walk gave up on a retryable failure: %v", p.Err())
+	}
+	if got := atomic.LoadInt32(&walked); got != 2 {
+		t.Errorf("the walk attempted %d times, want 2", got)
+	}
+}
+
 // A batch is never replayed on an ambiguous failure: it holds writes, and a
 // repeat would re-run the sub-commands that already committed.
 func TestBatchIsNotRetriedOnAmbiguousFailure(t *testing.T) {
