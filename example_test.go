@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	b24 "github.com/bitrix24/b24gosdk"
 	"github.com/bitrix24/b24gosdk/oauth"
@@ -296,6 +297,79 @@ func ExampleAPIError() {
 	var apiErr *b24.APIError
 	if errors.As(err, &apiErr) {
 		fmt.Println(apiErr.Code, apiErr.Description, apiErr.HTTPStatus)
+	}
+}
+
+// Asking what shape arrived before decoding it. ONE field answers with more
+// than one shape, and which one depends on the data: a single-value product
+// property is an object, a multiple one an array of the same objects.
+func ExampleResult_Kind() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	res, err := client.Core().Call(context.Background(), "catalog.product.get",
+		b24.Params{"id": 105}, b24.WithIdempotent())
+	if err != nil {
+		log.Fatal(err)
+	}
+	raw, ok := b24.Unwrap(res.Result, "product", "property411")
+	if !ok {
+		log.Fatal("no property411 in result")
+	}
+
+	type value struct {
+		Value string `json:"value"`
+	}
+	var values []value
+	switch b24.Result(raw).Kind() {
+	case b24.KindArray:
+		err = json.Unmarshal(raw, &values)
+	case b24.KindObject:
+		var one value
+		err = json.Unmarshal(raw, &one)
+		values = []value{one}
+	case b24.KindNull:
+		values = nil
+	default:
+		// A single-value list property holding only ONE list value is
+		// reclassified as a Yes/No field, and then arrives as the string "N".
+		err = fmt.Errorf("property411 came back as a %v", b24.Result(raw).Kind())
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(len(values))
+}
+
+// Newest first, with a bound on ONE page instead of on the whole export.
+//
+// A walk takes a single ctx for the entire loop, so without WithCallOptions the
+// only choices are a deadline on the whole scan or no bound at all on a page
+// that stalls.
+func ExampleWithDescending() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	p, err := client.Core().Scan("crm.deal.list", b24.Params{
+		"select": []any{"ID", "TITLE"},
+	},
+		b24.WithDescending(),
+		b24.WithCallOptions(b24.WithTimeout(30*time.Second)),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for p.Next(context.Background()) {
+		for _, row := range p.Rows() {
+			var d struct {
+				ID b24.ID `json:"ID"`
+			}
+			if err := json.Unmarshal(row, &d); err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(d.ID)
+		}
+	}
+	if err := p.Err(); err != nil { // ALWAYS: Next is false at the end AND on error
+		log.Fatal(err)
 	}
 }
 
