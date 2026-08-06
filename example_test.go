@@ -181,6 +181,43 @@ func ExampleCore_CallBatchChunked() {
 	}
 }
 
+// Create n things and get n ids back — the batch a real integration writes.
+//
+// The ids line up with the commands positionally, and a command that produced
+// none leaves a zero rather than shortening the slice: dropping the gaps would
+// slide every later id onto the wrong entity, which is not an error anywhere.
+func ExampleBatchResult_IDs() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	titles := []string{"Deal A", "Deal B", "Deal C"}
+	b := b24.NewBatch()
+	for _, title := range titles {
+		if _, err := b.Add("crm.deal.add", b24.Params{
+			"fields": b24.Params{"TITLE": title},
+		}); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	res, err := client.Core().CallBatchChunked(context.Background(), b)
+	if err != nil && res == nil {
+		log.Fatal(err) // the call itself failed; nothing committed
+	}
+
+	ids, idErr := res.IDs()
+	if idErr != nil {
+		// Some commands produced no id. The rest did, and they already exist on
+		// the portal — do not throw them away with the error.
+		fmt.Println("incomplete:", idErr)
+	}
+	for i, id := range ids {
+		if id.IsZero() {
+			continue
+		}
+		fmt.Println(titles[i], "->", id)
+	}
+}
+
 // Phones and emails: which keys a row carries decides what the server does, and
 // rows you do not mention are left alone.
 func ExampleMultifieldAdd() {

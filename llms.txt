@@ -140,6 +140,15 @@ Batch, many INDEPENDENT commands (this is the one that chunks):
         b.Add("crm.contact.add", map[string]any{"fields": c})
     }
     res, err := client.Core().CallBatchChunked(ctx, b)   // splits at 50 for you
+    ids, idErr := res.IDs()   // ids[i] belongs to the i-th command ADDED
+
+`IDs` always returns one entry per command, so the alignment with whatever you
+built the batch from holds. A command that produced no id leaves a ZERO there
+(`ids[i].IsZero()`) instead of shortening the slice, and `idErr` names it —
+dropping the gaps would slide every later id onto the wrong entity, which is not
+an error anywhere. It decodes a result that IS the id (`crm.deal.add`); a wrapped
+one (`crm.item.add` → `{"item":{"id":…}}`) or a `true` from an update is reported
+as a gap, not turned into a plausible 0.
 
 Phones and emails (`crm_multifield`):
 
