@@ -41,6 +41,9 @@ var ErrNoRows = errors.New("b24gosdk: no row array in result")
 //	}
 //	return p.Err()   // ALWAYS check this: a walk that stops early stops quietly
 //
+// Take is the same walk bounded by a row count, for when the answer is "the
+// first n" rather than "all of them".
+//
 // A Pager is NOT safe for concurrent use.
 type Pager struct {
 	core   *Core
@@ -62,11 +65,16 @@ type Pager struct {
 	lastID    string
 	hasCursor bool
 
-	page  *CallResult
-	rows  []json.RawMessage
-	count int
-	done  bool
-	err   error
+	page *CallResult
+	rows []json.RawMessage
+	// pending holds rows that have been FETCHED but not yet handed over, which
+	// is what Take leaves behind when it stops in the middle of a page. They are
+	// handed over by the next Take or Next, so stopping early costs no rows and
+	// no extra request.
+	pending []json.RawMessage
+	count   int
+	done    bool
+	err     error
 }
 
 type pageMode uint8
@@ -226,11 +234,91 @@ func (c *Core) newPager(method string, params any, mode pageMode, opts []PageOpt
 
 // Next fetches the following page. It reports false at the end of the list and
 // on error; check Err after the loop to tell those apart.
+//
+// It requests nothing while rows a Take left behind are still waiting: those
+// rows are the next rows, and they are handed over first.
 func (p *Pager) Next(ctx context.Context) bool {
-	if p.err != nil || p.done {
-		return false
+	if len(p.pending) == 0 {
+		if p.err != nil || p.done {
+			return false
+		}
+		if !p.fetch(ctx) {
+			return false
+		}
 	}
+	p.deliver(len(p.pending))
+	return true
+}
 
+// Take walks until it holds n rows, and stops there.
+//
+// # Why this exists rather than a break inside the loop
+//
+// The obvious way to write "the 45 newest deals" wastes a request, silently:
+//
+//	for p.Next(ctx) {                       // <- the 46th row is on page 1,
+//		for _, row := range p.Rows() {      //    but the loop asks for page 2
+//			if len(taken) == want { break } //    before it re-tests this
+//			taken = append(taken, row)
+//		}
+//	}
+//
+// The inner break leaves the OUTER condition to be evaluated again, and that
+// condition is a call to the portal. It compiles, it looks right, it returns the
+// right rows, and it spends a rate-limit token on a page nobody reads. The form
+// that does not is the bound in the loop header — for len(taken) < want &&
+// p.Next(ctx) — which one has to know. Take is that, packaged:
+//
+//	rows, err := p.Take(ctx, 45)
+//
+// Take returns fewer than n rows only at the end of the list or on error, and
+// the error is returned ALONGSIDE the rows it did collect: a walk that failed on
+// page three still read pages one and two, and throwing them away only buys the
+// caller a second trip over the same rows.
+//
+// Rows fetched but not returned are kept, so a Take that stops in the middle of
+// a page costs neither those rows nor another request: the next Take or Next
+// hands them over without going to the portal. Take and Next therefore mix
+// freely — Take the first n, then walk the rest.
+//
+// n <= 0 returns nothing and asks the portal for nothing.
+//
+// # A page that adds nothing ends the take
+//
+// If a page comes back with no rows while the server still reports more, Take
+// stops with ErrCursorStalled instead of asking again. Next hands that page
+// back and lets the caller decide, because the caller owns that loop; inside
+// Take there is no loop to break out of, so an endless supply of empty pages
+// would spend the customer's rate limit with nothing able to stop it. Use Next
+// for a list that really does answer with empty pages.
+func (p *Pager) Take(ctx context.Context, n int) ([]json.RawMessage, error) {
+	if n <= 0 {
+		p.rows = nil
+		return nil, p.err
+	}
+	out := make([]json.RawMessage, 0, n)
+	for len(out) < n {
+		if len(p.pending) == 0 {
+			if p.err != nil || p.done {
+				break
+			}
+			if !p.fetch(ctx) {
+				break
+			}
+			if len(p.pending) == 0 && !p.done {
+				p.err = fmt.Errorf("b24gosdk: Take(%s): %w: the page held no rows while the server still reported more; walk it with Next, which hands an empty page back instead of asking again",
+					p.method, ErrCursorStalled)
+				break
+			}
+		}
+		out = append(out, p.deliver(min(n-len(out), len(p.pending)))...)
+	}
+	p.rows = out
+	return out, p.err
+}
+
+// fetch reads ONE page into pending, or records why it could not.
+func (p *Pager) fetch(ctx context.Context) bool {
 	params, err := p.pageParams()
 	if err != nil {
 		p.err = err
@@ -246,13 +334,27 @@ func (p *Pager) Next(ctx context.Context) bool {
 		p.err = fmt.Errorf("b24gosdk: %s: %w%s", p.method, ErrNoRows, p.pathNote())
 		return false
 	}
+	// The cursor follows what was FETCHED, not what was handed over. A Take that
+	// stopped at row 45 of a page of 50 must not make the next page start at 45:
+	// rows 46-50 are already in hand, and asking for them again would deliver
+	// them twice.
 	if err := p.advance(res, rows); err != nil {
 		p.err = err
 		return false
 	}
-	p.page, p.rows = res, rows
-	p.count += len(rows)
+	p.page, p.pending = res, rows
 	return true
+}
+
+// deliver hands the first n pending rows to the caller and counts them.
+func (p *Pager) deliver(n int) []json.RawMessage {
+	// A full slice expression, so a caller appending to what it was given cannot
+	// write over the rows still waiting behind it.
+	out := p.pending[:n:n]
+	p.pending = p.pending[n:]
+	p.rows = out
+	p.count += n
+	return out
 }
 
 // callOptions is what every page request is sent with.
@@ -386,13 +488,26 @@ func (p *Pager) pathNote() string {
 	return " at [" + strings.Join(p.rowPath, "][") + "]"
 }
 
-// Rows returns the rows of the page just read.
+// Rows returns the rows handed over by the last Next — or by the last Take,
+// which may have collected them from more than one page.
 func (p *Pager) Rows() []json.RawMessage { return p.rows }
 
-// Page returns the whole envelope of the page just read, for Total and Time.
+// Page returns the whole envelope of the page last FETCHED, for Total and Time.
+//
+// After a Take that stopped mid-page this is still that page: the rows waiting
+// behind the ones handed over came from it.
 func (p *Pager) Page() *CallResult { return p.page }
 
-// Count reports how many rows have been walked so far.
+// Count reports how many rows the walk has HANDED OVER: the rows returned by
+// Next and Take, and not the rows still waiting inside a page Take stopped in.
+//
+// # What it cannot count
+//
+// It cannot count what your loop did with them. Next hands over a whole page, so
+// a break inside the inner range leaves Count reporting the page — 50, when 45
+// were used — because nothing about that break reaches the Pager. If the number
+// that matters is "how many rows do I have", take them with Take, which stops
+// where you asked and counts what it gave you.
 func (p *Pager) Count() int { return p.count }
 
 // Err returns the error that stopped the walk, if any.

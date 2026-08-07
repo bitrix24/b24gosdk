@@ -45,7 +45,9 @@ likely to get wrong.
 5. **Use `Pages`/`Scan` instead of hand-rolling the `next` loop.** Hand-rolling
    invites three bugs the SDK already handles: `next:0` is a legitimate first
    offset (only its ABSENCE ends a list), a method that ignores the cursor loops
-   forever, and an error inside the loop is easy to swallow.
+   forever, and an error inside the loop is easy to swallow. For "the first n
+   rows" use `Take` — a `break` in the inner loop does NOT stop a walk; see
+   "Walking a list" below.
 
 6. **Use batch for many calls — but it saves the FREQUENCY limit, not the
    work.** 50 calls in one request cost ONE token of the frequency limit instead
@@ -104,6 +106,9 @@ Walking a list:
     }
     return p.Err()   // ALWAYS: Next returns false both at the end AND on error
 
+    // The first n rows: Take, NOT a break inside the inner loop (see below).
+    rows, err := p.Take(ctx, 45)
+
     // For a big export use Scan — it pages by id, so a deep page costs the same
     // as the first one:
     p, err = client.Core().Scan("crm.deal.list", nil)
@@ -114,6 +119,16 @@ Walking a list:
     p, err = client.Core().Scan("crm.deal.list", nil,
         b24.WithDescending(),
         b24.WithCallOptions(b24.WithTimeout(30*time.Second)))
+
+A `break` inside the range over `Rows()` does NOT stop a walk: it leaves the
+OUTER condition to be evaluated again, and that condition is a call to the
+portal. So the rows come back right and a rate-limit token is spent on a page
+nobody reads — and since nothing stopped the loop, on a long list it keeps going
+to the end. `Take` stops where you asked, keeps the rows it fetched but did not
+hand over (a following `Take`/`Next` gets them with NO request), and returns
+short only at the end of the list or on error — with the rows it did read,
+alongside the error. `Count()` counts rows HANDED OVER, so it is 45 after
+`Take(ctx, 45)`; it cannot see a `break` in your own loop.
 
 Do NOT reverse a Scan by writing `order` yourself. A descending scan has TWO
 halves — order DESC AND filter `<id` — and flipping only the order asks for rows

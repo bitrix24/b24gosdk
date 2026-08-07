@@ -373,6 +373,38 @@ func ExampleWithDescending() {
 	}
 }
 
+// The first n rows, without paying for a page nobody reads.
+//
+// Breaking out of the inner range over Rows does not stop the walk: the outer
+// condition is evaluated again after the break, and that condition is a call to
+// the portal. Take stops where it was asked to.
+func ExamplePager_Take() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	p, err := client.Core().Scan("crm.deal.list", b24.Params{
+		"select": []any{"ID", "TITLE"},
+	}, b24.WithDescending()) // newest first
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	rows, err := p.Take(context.Background(), 45)
+	if err != nil { // fewer than 45 rows come back with it, not instead of it
+		log.Fatal(err)
+	}
+	for _, row := range rows {
+		var deal struct {
+			ID    b24.ID `json:"ID"`
+			Title string `json:"TITLE"`
+		}
+		if err := json.Unmarshal(row, &deal); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(deal.ID, deal.Title)
+	}
+	fmt.Println(p.Count(), "rows taken") // 45, not the 50 that were fetched
+}
+
 func storeTokens(access, refresh string)           {}
 func storeApplicationToken(memberID, token string) {}
 func savedApplicationToken(memberID string) string { return "" }
