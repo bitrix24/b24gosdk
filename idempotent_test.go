@@ -202,3 +202,51 @@ func TestBatchIsNotRetriedOnAmbiguousFailure(t *testing.T) {
 		t.Errorf("a batch was attempted %d times; it may hold writes that already committed", got)
 	}
 }
+
+// A client timeout shorter than the batch loses the batch's RESULT, not the
+// batch.
+//
+// This is the shape the batch documentation warns about, and it is worth pinning
+// because both halves of it are counter-intuitive. A batch of 50 crm.deal.add
+// runs about half a minute on a real portal — the commands execute one after
+// another inside one HTTP request — so an http.Client{Timeout: 30 * time.Second}
+// cuts the connection while the portal is still working, LONG after the first
+// entities were committed.
+//
+// What the caller gets back is an error and no result: the ids of everything
+// that was created went with the response body. And the SDK must not soften
+// that by retrying — a replay would create every one of them a second time —
+// which is exactly why the documentation tells callers to size the timeout
+// instead.
+func TestBatchCutShortByAClientTimeoutLosesWhatItCreated(t *testing.T) {
+	var attempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		// The portal is executing the commands: by the time this returns, the
+		// entities exist and have ids. The client will not be there to hear it.
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":{"result":{"cmd1":4309},"result_error":[],"result_total":[],"result_next":[]}}`))
+	}))
+	defer srv.Close()
+
+	b := b24.NewBatch()
+	if _, err := b.Add("crm.deal.add", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	client := b24.NewClient(srv.URL,
+		b24.WithHTTPClient(&http.Client{Timeout: 20 * time.Millisecond}),
+		b24.WithRetry(fastRetry()))
+
+	res, err := client.Core().CallBatch(context.Background(), b)
+	if err == nil {
+		t.Fatal("the timeout did not surface as an error")
+	}
+	if res != nil {
+		t.Errorf("res = %+v, want nil: the response never arrived, so 4309 is not recoverable here", res)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("the batch was sent %d times; a replay creates everything a second time", got)
+	}
+}
