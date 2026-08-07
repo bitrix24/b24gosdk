@@ -1,22 +1,22 @@
-name: Предложение
-description: Чего в SDK не хватило
+name: Proposal
+description: Something the SDK was missing
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        Сначала стоит проверить: **обёртки на конкретные методы REST в этот SDK
-        не добавляются.** Любой метод вызывается по имени через `Core().Call`,
-        поэтому метод, выпущенный Битрикс24 сегодня, доступен сегодня же.
+        Worth checking first: **wrappers for specific REST methods are not added
+        to this SDK.** Any method is called by name through `Core().Call`, so a
+        method Bitrix24 released today is callable today.
 
   - type: textarea
     id: problem
     attributes:
-      label: Какую задачу вы решали
+      label: What you were trying to do
       description: |
-        Что вы писали, когда упёрлись. Код, который пришлось написать в обход, —
-        самый сильный аргумент: он показывает, чего не хватает, лучше любого
-        описания.
+        What you were writing when you got stuck. The code you had to write to
+        work around it is the strongest argument there is: it shows what is
+        missing better than any description.
       render: go
     validations:
       required: true
@@ -24,13 +24,13 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: Что предлагаете
-      description: Как это могло бы выглядеть в вызывающем коде.
+      label: What you propose
+      description: What it could look like at the call site.
       render: go
 
   - type: checkboxes
     id: additive
     attributes:
-      label: Совместимость
+      label: Compatibility
       options:
-        - label: Предложение аддитивно — не меняет существующие сигнатуры
+        - label: The proposal is additive — it does not change existing signatures

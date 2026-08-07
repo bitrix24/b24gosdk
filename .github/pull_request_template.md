@@ -1,34 +1,34 @@
 <!--
-Секреты сюда не попадают: путь вебхука и токен — это полный доступ к порталу.
-В примерах и тестах используйте подставные значения (см. b24test.AuthFixture).
+No secrets in here: a webhook path and a token are full access to a portal.
+Use placeholder values in examples and tests (see b24test.AuthFixture).
 -->
 
-## Что и зачем
+## What and why
 
-<!-- Что меняется — и главное, ПОЧЕМУ. В этом SDK принято объяснять, что
-     сломается без этого изменения: комментарии и сообщения коммитов написаны
-     именно так. -->
+<!-- What changes — and above all, WHY. In this SDK it is customary to explain
+     what breaks without the change: the comments and the commit messages are
+     written that way. -->
 
-## Проверки
+## Checks
 
 - [ ] `go build ./...`
 - [ ] `go vet ./...`
-- [ ] `gofmt -l .` — вывод пустой
+- [ ] `gofmt -l .` — the output is empty
 - [ ] `go test -race ./...`
 
-## Совместимость
+## Compatibility
 
-- [ ] Изменение аддитивно: существующие сигнатуры не тронуты
+- [ ] The change is additive: existing signatures are untouched
 
-<!-- Если сигнатура всё-таки меняется, опишите здесь причину и что делать
-     тем, кто уже пользуется старой. -->
+<!-- If a signature does change after all, describe here why, and what the
+     people already using the old one should do. -->
 
-## Тесты
+## Tests
 
-<!-- Тесты проверяют ПОВЕДЕНИЕ, а не форму, и в комментарии объясняют, почему
-     тест существует и что сломается без него. Если поведение видно только на
-     проводе — снимайте запрос как есть: разбор в map[string]any уничтожает,
-     например, порядок ключей.
+<!-- Tests check BEHAVIOUR, not shape, and their comments explain why the test
+     exists and what breaks without it. If the behaviour is only visible on the
+     wire, capture the request as it is: parsing it into a map[string]any
+     destroys, for instance, the order of the keys.
 
-     Если поведение проверялось на живом портале, напишите об этом: это
-     единственная проверка, которую не заменяют фикстуры. -->
+     If the behaviour was checked against a live portal, say so: that is the one
+     check fixtures do not replace. -->

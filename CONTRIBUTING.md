@@ -1,86 +1,95 @@
-# Разработка b24gosdk
+[Русский](CONTRIBUTING.ru.md)
 
-## Проверки
+# Developing b24gosdk
 
-Перед отправкой изменений должны проходить все проверки, которые гоняет CI:
+## Checks
+
+Everything CI runs has to pass before changes are submitted:
 
 ```bash
 go build ./...
 go vet ./...
-gofmt -l .            # вывод должен быть пустым
+gofmt -l .            # the output must be empty
 go test -race ./...
 ```
 
-## Стиль кода
+## Code style
 
-Правила выведены из существующего кода SDK; новый код им следует.
+The rules are derived from the SDK's existing code; new code follows them.
 
-- **Только стандартная библиотека.** Внешних зависимостей в `go.mod` нет,
-  и добавлять их без веской причины не нужно.
-- **Настройки — через функции-опции**: `Option func(*coreOptions)` в корневом
-  пакете, `oauth.Option` в `oauth`.
-- **Параметры методов — `any`, ответы — `json.RawMessage`.** Типизированные
-  структуры ответов для отдельных методов SDK не описывает.
-- **Методы безопасны при nil-получателе**: вызов на nil-значении не паникует,
-  а возвращает ошибку либо пустое значение.
-- **Публичные символы документируются** godoc-комментарием на английском.
-  README и CHANGELOG — на русском.
-- **Префиксы ошибок**: `b24:` — внутренний REST-слой, `b24gosdk:` — корневой
-  пакет, `b24 oauth:` — пакет `oauth`.
-- Версия Go — как в `go.mod`.
+- **Standard library only.** There are no external dependencies in `go.mod`, and
+  there is no need to add any without a strong reason.
+- **Settings travel as option functions**: `Option func(*coreOptions)` in the
+  root package, `oauth.Option` in `oauth`.
+- **Method parameters are `any`, responses are `json.RawMessage`.** The SDK
+  describes no typed response structs for individual methods.
+- **Methods are safe on a nil receiver**: a call on a nil value does not panic,
+  it returns an error or a zero value.
+- **Exported symbols are documented** with a godoc comment.
+- **The repository is in English.** Code, godoc comments, `llms.txt`,
+  `CHANGELOG.md` and the issue and pull request templates exist in one language,
+  and that language is English. Three files — and only these three — also have a
+  Russian version beside them: `README.md` / `README.ru.md`, `CONTRIBUTING.md` /
+  `CONTRIBUTING.ru.md`, `SECURITY.md` / `SECURITY.ru.md`. Both versions of a
+  file change in the same pull request; a change landing in one language only is
+  what makes a translation diverge.
+- **Error prefixes**: `b24:` — the internal REST layer, `b24gosdk:` — the root
+  package, `b24 oauth:` — the `oauth` package.
+- The Go version is the one in `go.mod`.
 
-## Методы REST не оборачиваются
+## REST methods are not wrapped
 
-Обёрток на каждый метод в SDK нет, и добавлять их не нужно: метод вызывается по
-имени через `Core`, поэтому весь REST доступен сразу, включая методы, вышедшие
-после релиза SDK.
+There are no per-method wrappers in the SDK, and none should be added: a method
+is called by name through `Core`, so all of REST is available at once,
+including methods released after the SDK.
 
-Раньше в репозитории лежали сгенерированные обёртки (`zz_generated_*.go`,
-`methods.list`, `cmd/sdkgen`). Они были удалены: каждая сводилась к
-`func(ctx, params any) (json.RawMessage, error)` вокруг `CallJSON` — то есть не
-давала ни проверки параметров на компиляции, ни типизированного результата,
-зато требовала сопровождения и отставала от API.
+The repository used to hold generated wrappers (`zz_generated_*.go`,
+`methods.list`, `cmd/sdkgen`). They were removed: each came down to
+`func(ctx, params any) (json.RawMessage, error)` around `CallJSON` — that is,
+it gave neither compile-time checking of parameters nor a typed result, while
+demanding maintenance and lagging behind the API.
 
-Типизация методов может вернуться позже — но с настоящими типами параметров и
-результатов, и аддитивно, не ломая универсальный вызов.
+Typed methods may come back later — but with real parameter and result types,
+and additively, without breaking the universal call.
 
-## Безопасность
+## Security
 
-- `client_secret` живёт только в `oauth.Client` и не передаётся в REST-клиент.
-- Токены и секреты не попадают в логи и в тексты ошибок. Из ошибок транспорта
-  вырезается URL запроса: в нём находятся код вебхука либо `client_secret`
-  и `refresh_token`.
-- Токены не принимаются из query-строки: парсеры входящих запросов читают
-  только тело.
-- Данные, пришедшие по сети, не подставляются в URL без проверки (см.
-  проверку `DOMAIN` в `app_request.go`).
-- Секреты сравниваются константным по времени сравнением (`crypto/subtle`).
-- Параметры, переданные вызывающим, не изменяются: токен добавляется в копию.
+- `client_secret` lives only in `oauth.Client` and is never handed to the REST
+  client.
+- Tokens and secrets do not reach logs or error texts. The request URL is
+  stripped out of transport errors: it holds either the webhook code or the
+  `client_secret` and the `refresh_token`.
+- Tokens are not accepted from the query string: the parsers of inbound requests
+  read the body only.
+- Data that arrived over the network is not substituted into a URL unchecked
+  (see the `DOMAIN` check in `app_request.go`).
+- Secrets are compared in constant time (`crypto/subtle`).
+- The caller's parameters are not modified: the token is added to a copy.
 
-## Ветки и коммиты
+## Branches and commits
 
-- Работа идёт в отдельных ветках, изменения вливаются через pull request;
-  прямых коммитов в `main` нет.
-- Каждый pull request: тесты на новое поведение, зелёный CI, запись
-  в `CHANGELOG.md`.
-- Коммит — одна законченная задача, а не отдельный мелкий шаг. Сообщение
-  в императиве без префиксов, с объяснением причины изменения.
+- Work happens in separate branches, and changes land through a pull request;
+  there are no direct commits to `main`.
+- Every pull request: tests for the new behaviour, green CI, an entry in
+  `CHANGELOG.md`.
+- A commit is one finished task, not one small step. The message is imperative,
+  without prefixes, and explains why the change was made.
 
-## Тесты
+## Tests
 
-- Тесты не обращаются к сети: HTTP-взаимодействие проверяется на заглушках
+- Tests do not touch the network: HTTP interaction is checked against stubs
   (`net/http/httptest`).
-- Тест должен ловить поломку того поведения, которое проверяет. Для проверок
-  конкурентности это особенно важно: убедитесь, что тест падает, если убрать
-  проверяемую защиту.
+- A test has to catch a break in the behaviour it checks. For concurrency checks
+  this matters most: make sure the test fails once the protection it checks is
+  removed.
 
-## Версии и релиз
+## Versions and releases
 
-- Версии — git-теги по [semver](https://semver.org/lang/ru/).
-- **После тега `v1.0.0` ломать публичный API нельзя**: у Go-модулей ломающее
-  изменение требует нового пути модуля (`/v2`). Поэтому все решения о форме
-  публичного API принимаются до этого тега.
-- Порядок релиза: зелёный CI → проверка обоих сценариев на живом портале
-  (вебхук и приложение) → тег `v0.x.y` → обкатка на реальном приложении →
-  тег `v1.0.0`.
-- Каждому тегу соответствует раздел в `CHANGELOG.md`.
+- Versions are git tags following [semver](https://semver.org/).
+- **After the `v1.0.0` tag the public API cannot be broken**: for a Go module, a
+  breaking change requires a new module path (`/v2`). Every decision about the
+  shape of the public API is therefore made before that tag.
+- Release order: green CI → both scenarios checked against a live portal (a
+  webhook and an application) → a `v0.x.y` tag → a shakedown on a real
+  application → the `v1.0.0` tag.
+- Every tag has a section of its own in `CHANGELOG.md`.

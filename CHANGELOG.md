@@ -1,605 +1,642 @@
 # Changelog
 
-Все значимые изменения проекта фиксируются в этом файле.
+Every notable change to the project is recorded in this file.
 
-Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
-нумерация версий — [semver](https://semver.org/lang/ru/).
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+version numbering follows [semver](https://semver.org/).
 
 ## [0.2.0] — 2026-08-06
 
-Всё, что здесь есть, найдено переносом 17 туториалов по документации Битрикс24
-на `v0.1.0` и **прогоном их на живом портале**. Ни один пункт не выведен
-рассуждением: каждый — это код, который на v0.1.0 либо не писался, либо писался
-и не работал.
+Everything here was found by porting 17 tutorials from the Bitrix24
+documentation onto `v0.1.0` and **running them against a live portal**. Not one
+entry was derived by reasoning: each is code that on v0.1.0 either could not be
+written at all, or was written and did not work.
 
-Изменения аддитивные: ни одна сигнатура `v0.1.0` не изменена.
+The changes are additive: not one `v0.1.0` signature was altered.
 
-Найденный тем же прогоном баг порядка команд батча в этот раздел не входит: он
-исправлен **до публикации** и вошёл в `0.1.0` — см. раздел про `rest.batch` ниже.
+The batch command-order bug found by the same run does not belong in this
+section: it was fixed **before publication** and went into `0.1.0` — see the
+`rest.batch` entry below.
 
 ### Added
 
-- **REST API 3.0 — по адресу вызова.** Чтобы вызывать методы новой версии,
-  достаточно передать адрес с сегментом `/rest/api/`. Опции для этого нет и не
-  будет:
+- **REST API 3.0 — from the call's URL.** To call the new version's methods it
+  is enough to pass a URL with the `/rest/api/` segment. There is no option for
+  it and there will not be one:
 
   ```go
-  client := b24.NewClient("https://portal.bitrix24.ru/rest/api/1/токен/")
+  client := b24.NewClient("https://portal.bitrix24.ru/rest/api/1/TOKEN/")
   res, err := client.Core().Call(ctx, "tasks.task.list", b24.Params{
   	"select":     []string{"id", "title"},
   	"pagination": b24.Params{"limit": 20, "page": 1},
   })
   ```
 
-  Версия выводится из адреса, потому что адрес её и так задаёт: без `/api/`
-  портал выполнит метод старой версии или ответит «метод не найден». Второй
-  источник истины можно рассогласовать с первым — сказать «версия 3» и забыть
-  `/api/`, — и тогда каждый вызов уходил бы в v1, а разбирался бы по правилам v3.
+  The version is derived from the URL because the URL sets it anyway: without
+  `/api/`, the portal runs the old version's method or answers "method not
+  found". A second source of truth could be made to disagree with the first —
+  say "version 3" and forget `/api/` — and then every call would go to v1 and be
+  decoded by the rules of v3.
 
-  Мешало ровно одно: SDK безусловно дописывал к методу `.json`, а v3 такой суффикс
-  не принимает — `…/rest/api/1/токен/documentation` отвечает 200, а
-  `documentation.json` — 404 «Метод `documentation.json` не найден». Теперь суффикс
-  дописывается только для v1, и **поведение v1 не изменилось ни в чём** — на это
-  есть отдельные регрессионные тесты.
+  Exactly one thing was in the way: the SDK unconditionally appended `.json` to
+  the method, and v3 does not accept that suffix —
+  `…/rest/api/1/TOKEN/documentation` answers 200 while `documentation.json`
+  answers 404, "method `documentation.json` not found". The suffix is now
+  appended for v1 only, and **v1's behaviour did not change in any respect** —
+  there are separate regression tests for that.
 
-  Конверт **успешного** ответа у v3 тот же, что у v1, поэтому `CallResult`,
-  `Result`, `Kind`, `Unwrap`, `IsEmpty`, `ID` работают без изменений.
+  The **success** envelope of v3 is the same as v1's, so `CallResult`, `Result`,
+  `Kind`, `Unwrap`, `IsEmpty` and `ID` work unchanged.
 
-- **Разбор ошибок REST 3.0.** У v3 код и текст лежат во вложенном объекте
-  (`{"error":{"code":…,"message":…}}`), а не плоско, — `*APIError` заполняется
-  из обеих форм, и `errors.Is`, `CodeOf` и вся таксономия продолжают работать.
+- **Parsing REST 3.0 errors.** In v3 the code and the text sit in a nested
+  object (`{"error":{"code":…,"message":…}}`) rather than flat — `*APIError` is
+  filled in from both shapes, and `errors.Is`, `CodeOf` and the whole taxonomy
+  keep working.
 
-  Форму выбирает **тип поля `error`, а не версия адреса**: адрес v3 отвечает
-  обеими. Замер: `…/rest/api/…/tasks.task.get` с `{"id":"abc"}` отвечает HTTP 500
-  и **плоским** телом `{"error":"INTERNAL_SERVER_ERROR",…}` — это докладывает
-  шлюз REST, стоящий перед контроллером v3. Разбор по версии потерял бы код всех
-  таких ошибок, включая `QUERY_LIMIT_EXCEEDED`, на котором держатся повторы.
+  The shape is chosen by the **type of the `error` field, not by the version of
+  the URL**: a v3 URL answers with both. Measured: `…/rest/api/…/tasks.task.get`
+  with `{"id":"abc"}` answers HTTP 500 and a **flat** body
+  `{"error":"INTERNAL_SERVER_ERROR",…}` — that is the REST gateway in front of
+  the v3 controller reporting. Parsing by version would have lost the code of
+  every such error, `QUERY_LIMIT_EXCEEDED` — on which retries rest — included.
 
-  Коды у версий разные, и SDK сводит к старому **один** — тот, у которого на
-  обеих версиях одно и то же значение: `errors.Is(err, ErrMethodNotFound)`
-  срабатывает и на `BITRIX_REST_V3_EXCEPTION_METHODNOTFOUNDEXCEPTION`. Остальные
-  не сводятся намеренно: `…_ACCESSDENIEDEXCEPTION` похож на `ACCESS_DENIED`, но
-  v3 отвечает им и на неверный токен вебхука, где v1 отвечает
-  `INVALID_CREDENTIALS`, — один код v3 покрывает два кода v1, и сведение
-  заставило бы ветку «права не те, авторизация в порядке» срабатывать на
-  протухшей авторизации. Для них — `ErrV3Validation`, `ErrV3EntityNotFound`,
-  `ErrV3AccessDenied` и константы `CodeV3*`.
+  The versions' codes differ, and the SDK folds **one** of them onto the old
+  one: the one that means the same thing in both versions.
+  `errors.Is(err, ErrMethodNotFound)` fires on
+  `BITRIX_REST_V3_EXCEPTION_METHODNOTFOUNDEXCEPTION` too. The rest are not
+  folded, deliberately: `…_ACCESSDENIEDEXCEPTION` looks like `ACCESS_DENIED`,
+  but v3 answers with it on a wrong webhook token as well, where v1 answers
+  `INVALID_CREDENTIALS` — one v3 code covers two v1 codes, and folding it would
+  make the "the rights are wrong, the credentials are fine" branch fire on dead
+  credentials. For those there are `ErrV3Validation`, `ErrV3EntityNotFound`,
+  `ErrV3AccessDenied` and the `CodeV3*` constants.
 
-  Приставка `BITRIX_REST_V3_EXCEPTION_` **не универсальна**, выводить код из неё
-  нельзя: `crm.deal.timeline.activity.email.list` на плохой `id` отвечает
-  `CRM_EMAIL_INVALID_REQUEST` в том же конверте. Поэтому `CodeOf` возвращает код
-  **как он пришёл**, без перевода: он идёт в лог, и чужой код там отправил бы
-  читателя искать строку, которой портал не присылал.
+  The `BITRIX_REST_V3_EXCEPTION_` prefix is **not universal** and a code must
+  not be derived from it: `crm.deal.timeline.activity.email.list` on a bad `id`
+  answers `CRM_EMAIL_INVALID_REQUEST` in the same envelope. `CodeOf` therefore
+  returns the code **as it arrived**, untranslated: it goes into a log, and a
+  foreign code there would send the reader hunting for a string the portal never
+  sent.
 
-- **`APIError.Validation`** — поля, из-за которых v3 отклонил запрос. Код и текст
-  у всех таких ошибок одинаково общие («Ошибка при валидации объекта запроса»),
-  так что список полей — единственная часть, говорящая, что именно не так.
-  У v1 аналога нет, там он пустой.
+- **`APIError.Validation`** — the fields a v3 request was rejected over. The
+  code and the text of every such error are equally generic ("an error while
+  validating the request object"), so the list of fields is the only part that
+  says what exactly is wrong. v1 has no equivalent; there it is empty.
 
-- **`Result` с `Kind()`.** Одно и то же поле Битрикс24 отвечает разной формой, и
-  какой именно — зависит от **данных**, а не от метода: свойство товара с одним
-  значением приходит объектом, с несколькими — массивом тех же объектов; а
-  свойство-список с единственным значением списка молча переклассифицируется в
-  «да/нет», и значение приезжает голой строкой `"N"`. Декодирование без вопроса
-  «а что вообще пришло» превращает это в `cannot unmarshal object into Go value
-  of type []T` — ошибку про Go, не про портал. Обходной путь был — сниффинг
-  первого байта JSON руками на каждом таком месте.
+- **`Result` with `Kind()`.** One and the same field is answered by Bitrix24
+  with more than one shape, and which one it is depends on the **data**, not on
+  the method: a product property with a single value arrives as an object, one
+  with several as an array of those same objects; and a list property whose list
+  holds a single value is quietly reclassified into a yes/no, the value arriving
+  as a bare string `"N"`. Decoding without asking "what actually came back"
+  turns this into `cannot unmarshal object into Go value of type []T` — an error
+  about Go, not about the portal. The workaround existed: sniffing the first
+  byte of the JSON by hand at every such place.
 
-  `Kind` отвечает на вопрос, который не покрывает `IsEmpty`: `IsEmpty`
-  схлопывает пять написаний пустоты в один булев ответ, `Kind` их различает —
-  получивший `null` не имеет значения, а получивший `""` держит скаляр, в
-  который поле переклассифицировали.
+  `Kind` answers the question `IsEmpty` does not cover: `IsEmpty` collapses the
+  five spellings of emptiness into one boolean, `Kind` tells them apart — one
+  that came back `null` holds no value, while one that came back `""` holds the
+  scalar the field was reclassified into.
 
   ```go
   switch b24.Result(raw).Kind() {
   case b24.KindArray:  err = json.Unmarshal(raw, &values)
-  case b24.KindObject: … // одно значение
+  case b24.KindObject: … // a single value
   case b24.KindNull:   values = nil
   }
   ```
 
-  Форма читается по ведущему токену и **не валидируется**: валидатор — это
-  следующий за ним `Unmarshal`, он сообщает о битом JSON с позицией, чего
-  проверка формы не может. Три литерала (`null`, `true`, `false`) сверяются
-  **целиком**, поэтому значение, начинающееся на `n`, `t` или `f`, но пишущее
-  что-то другое, — это `KindInvalid`, а не молчаливая ветка.
+  The shape is read off the leading token and is **not validated**: the
+  validator is the `Unmarshal` that follows it, which reports broken JSON with a
+  position — something a shape check cannot do. The three literals (`null`,
+  `true`, `false`) are matched **whole**, so a value that begins with `n`, `t`
+  or `f` but spells something else is `KindInvalid` rather than a silent branch.
 
-- **`WithDescending`** — обход списка с конца, свежие первыми.
+- **`WithDescending`** — walking a list from the end, newest first.
 
-  В `Pages` это сахар над параметром `order`. В `Scan` — нет: у убывающего
-  скана **две половины**, и написать одну без другой — молчаливая ошибка. `Scan`
-  листает по id: сортирует по id и фильтрует по последнему увиденному.
-  По возрастанию это пара `order ASC` + `filter >id`. Развернув только
-  сортировку, получаем `order DESC` + `filter >id` — запрос строк **выше** самой
-  свежей из уже увиденных, которых нет: обход получает пустую вторую страницу,
-  останавливается и рапортует о полной выгрузке, где есть только первая
-  страница. Опция разворачивает обе: `order DESC` + `filter <id`.
+  In `Pages` this is sugar over the `order` parameter. In `Scan` it is not: a
+  descending scan has **two halves**, and writing one without the other is a
+  silent bug. `Scan` pages by id: it sorts by id and filters on the last one
+  seen. Ascending, that is the pair `order ASC` + `filter >id`. Flip only the
+  ordering and you get `order DESC` + `filter >id` — a request for rows
+  **above** the newest one already seen, of which there are none: the walk gets
+  an empty second page, stops, and reports a complete export that holds only the
+  first page. The option flips both: `order DESC` + `filter <id`.
 
-- **`WithCallOptions`** — проброс `CallOption` в каждый запрос обхода, и
-  **`WithTimeout`** — ограничение одного вызова, ради которого проброс и нужен.
+- **`WithCallOptions`** — passing a `CallOption` through to every request of a
+  walk, and **`WithTimeout`** — bounding one call, which is what the pass-through
+  is for.
 
-  `Pages`/`Scan` делают по вызову на страницу и не дают до этих вызовов
-  добраться. При этом обход принимает **один** `ctx` на весь цикл, поэтому без
-  этой пары выбор такой: дедлайн на всю выгрузку — и тогда скан на 200 страниц
-  обязан заранее угадать собственную длительность — либо никакого ограничения на
-  зависшую страницу. Сказать «сколько угодно долго, но ни одна страница не висит
-  дольше 30 секунд» иначе нельзя.
+  `Pages`/`Scan` make one call per page and give no way to reach those calls.
+  And a walk takes **one** `ctx` for the whole loop, so without this pair the
+  choice is: a deadline on the entire export — and then a 200-page scan has to
+  guess its own duration up front — or no bound at all on a page that hangs.
+  There is no other way to say "as long as it takes, but no single page hangs
+  for more than 30 seconds".
 
-  `WithTimeout` ограничивает всё, что SDK делает ради одного вызова: попытку,
-  паузы между повторами и продление токена, если оно понадобится. Дедлайн
-  выводится **один раз** именно поэтому — выводимый на каждую попытку позволил бы
-  вызову с тремя повторами занять втрое больше запрошенного. С дедлайном
-  вызывающего он складывается, побеждает более ранний. Это **не**
-  `http.Client.Timeout`, который ограничивает каждый HTTP-запрос по отдельности
-  и потому допускает кратное время на вызов с повторами.
+  `WithTimeout` bounds everything the SDK does for one call: the attempt, the
+  pauses between retries, and a token renewal if one turns out to be needed. The
+  deadline is derived **once**, and that is exactly why — derived per attempt, it
+  would let a call with three retries take three times what was asked for. It
+  combines with the caller's own deadline, and the earlier one wins. This is
+  **not** `http.Client.Timeout`, which bounds each HTTP request separately and
+  therefore allows a multiple of the time on a call with retries.
 
-  Обход остаётся идемпотентным при любых переданных опциях: `WithIdempotent`
-  применяется первым, опции вызывающего дописываются следом и отнять его не
-  могут.
+  A walk stays idempotent whatever options are passed: `WithIdempotent` is
+  applied first, the caller's options are appended after it and cannot take it
+  away.
 
-- **`Pager.Take`** — взять `n` строк и остановиться, не заплатив за страницу,
-  которую никто не прочитает.
+- **`Pager.Take`** — take `n` rows and stop, without paying for a page nobody
+  will read.
 
-  Очевидная запись «взять 45 сделок» тратит лишний запрос молча. `break` внутри
-  цикла по `Rows()` выходит только из внутреннего цикла, после чего **заново
-  вычисляется условие внешнего** — а это вызов портала. Код компилируется,
-  выглядит правильно и отдаёт правильные строки; лишним оказывается только
-  токен лимита, потраченный на страницу, которую никто не читает. Верная форма —
-  отсечка в заголовке цикла (`for len(taken) < want && p.Next(ctx)`), но её надо
-  знать; `Take` — это она же, упакованная.
+  The obvious way to write "take 45 deals" spends an extra request silently. A
+  `break` inside the loop over `Rows()` leaves the inner loop only, after which
+  **the outer condition is evaluated again** — and that is a call to the portal.
+  The code compiles, looks right and hands back the right rows; the only thing
+  in excess is the rate-limit token spent on a page nobody reads. The correct
+  form puts the cut-off in the loop header (`for len(taken) < want &&
+  p.Next(ctx)`), but you have to know it; `Take` is that same form, packaged.
 
-  Меньше `n` строк `Take` возвращает только в конце списка или при ошибке, и
-  ошибку отдаёт **вместе** с уже прочитанными строками: обход, упавший на
-  третьей странице, первые две всё-таки прочитал.
+  `Take` returns fewer than `n` rows only at the end of a list or on an error,
+  and it returns the error **alongside** the rows already read: a walk that
+  failed on the third page did read the first two.
 
-  Прочитанные, но не отданные строки не выбрасываются: следующий `Take` или
-  `Next` отдаёт их **без обращения к порталу**, поэтому `Take` и `Next`
-  смешиваются свободно. Курсор при этом идёт по **прочитанному**, а не по
-  отданному — иначе `Scan`, остановленный на 45-й строке страницы из 50, попросил
-  бы следующую страницу с 46-й и выдал бы пять строк дважды.
+  Rows fetched but not handed over are not thrown away: the next `Take` or
+  `Next` gives them out **with no request to the portal**, so `Take` and `Next`
+  mix freely. The cursor meanwhile follows what was **fetched**, not what was
+  handed over — otherwise a `Scan` stopped at row 45 of a 50-row page would ask
+  for the next page from row 46 and hand out five rows twice.
 
-  `Count()` считает **отданные** строки: после `Take(ctx, 45)` это 45, а не 50.
-  Чего он посчитать не может — что вызывающий сделал со строками дальше: `Next`
-  отдаёт страницу целиком, и `break` внутри чужого цикла до `Pager` не доходит.
-  Это сказано в godoc `Count` прямо, вместе с советом брать строки через `Take`,
-  если важно именно их число.
+  `Count()` counts rows **handed over**: after `Take(ctx, 45)` it is 45, not 50.
+  What it cannot count is what the caller did with the rows next: `Next` hands
+  over a whole page, and a `break` inside someone else's loop never reaches the
+  `Pager`. The godoc of `Count` says so directly, along with the advice to take
+  rows through `Take` when their number is what matters.
 
-  Страница без строк, когда сервер ещё сообщает о продолжении, **заканчивает**
-  `Take` с `ErrCursorStalled`, а не запрашивается снова. `Next` такую страницу
-  отдаёт и оставляет решение вызывающему — цикл там принадлежит ему; внутри
-  `Take` выходить не из чего, и бесконечная выдача пустых страниц тратила бы
-  лимит клиента, пока не кончится квота. Детектор застрявшего курсора тут не
-  спасает: курсор **двигается**, просто ничего не отдаёт.
+  A page with no rows, while the server still reports more to come, **ends**
+  `Take` with `ErrCursorStalled` rather than being requested again. `Next` hands
+  such a page over and leaves the decision to the caller — the loop there
+  belongs to them; inside `Take` there is nothing to exit from, and an endless
+  run of empty pages would spend the client's limit until the quota ran out. The
+  stalled-cursor detector is no help here: the cursor **does** move, it just
+  hands nothing over.
 
-  Проверено на живом портале (54 сделки): `Take(ctx, 45)` — **1** HTTP-запрос и
-  `Count() == 45`; та же выборка циклом с `break` — **2** запроса и
-  `Count() == 54`; `Take(ctx, 45)` + `Next(ctx)` — по-прежнему 1 запрос, `Next`
-  отдаёт оставшиеся 5 строк той же страницы.
+  Verified against a live portal (54 deals): `Take(ctx, 45)` — **1** HTTP
+  request and `Count() == 45`; the same selection through a loop with a `break`
+  — **2** requests and `Count() == 54`; `Take(ctx, 45)` + `Next(ctx)` — still 1
+  request, with `Next` handing over the remaining 5 rows of the same page.
 
-- **`Params`** — псевдоним `map[string]any`. Параметры Битрикс24 вложенные, и
-  каждый уровень вложенности — ещё один `map[string]any` целиком. Именно
-  **псевдоним**, а не отдельный тип: отдельный тип отверг бы `map[string]any`,
-  который у вызывающего уже есть, потребовал бы преобразования на каждом
-  существующем месте и не смешивался бы с обычным написанием внутри одного
-  вложенного литерала.
+- **`Params`** — an alias for `map[string]any`. Bitrix24 parameters are nested,
+  and every level of nesting is another whole `map[string]any`. An **alias**
+  precisely, not a separate type: a separate type would reject the
+  `map[string]any` the caller already has, would demand a conversion at every
+  existing site, and would not mix with the ordinary spelling inside one nested
+  literal.
 
-- **`BatchResult.IDs`** — идентификаторы созданного, в порядке добавления.
+- **`BatchResult.IDs`** — the identifiers of what was created, in the order it
+  was added.
 
-  «Создать N сущностей и получить N идентификаторов» — самый частый батч, и
-  разбор его результата каждый раз один и тот же: пройти `Order`, дёрнуть `Get`,
-  размаршалить в `ID`, как-то обойтись с упавшими командами. Последнее — самое
-  интересное, и именно его на месте вызова обычно пропускают.
+  "Create N entities and get N identifiers" is the most common batch, and
+  reading its result is the same work every time: walk `Order`, call `Get`,
+  unmarshal into `ID`, do something about the commands that failed. The last
+  part is the interesting one, and it is exactly the part usually skipped at the
+  call site.
 
-  Возвращается срез длиной с `Order`, **всегда**, позиционно с ним совпадающий:
-  `ids[i]` — идентификатор i-й добавленной команды. Команда, не давшая
-  идентификатора, оставляет на своём месте **ноль**, а не выпадает из среза.
-  Выброшенные пропуски сдвинули бы все последующие идентификаторы на чужие
-  сущности — и это нигде не ошибка: идентификаторы настоящие, просто относятся
-  не к тому, и следующий `update` пишет туда, куда попал.
+  A slice as long as `Order` is returned, **always**, aligned with it position
+  by position: `ids[i]` is the identifier of the i-th command added. A command
+  that produced no identifier leaves a **zero** in its place rather than
+  dropping out of the slice. Dropped gaps would slide every later identifier
+  onto someone else's entity — and that is not an error anywhere: the
+  identifiers are real, they just belong to the wrong thing, and the next
+  `update` writes wherever it landed.
 
-  Ошибка называет каждый пропуск и **оборачивает** исходные, поэтому `errors.Is`
-  и `errors.As` доходят до `*APIError` упавшей команды; отдаётся она вместе с
-  идентификаторами, а не вместо них — успешные команды на портале уже
-  закоммичены.
+  The error names every gap and **wraps** the originals, so `errors.Is` and
+  `errors.As` reach the `*APIError` of the command that failed; it is returned
+  alongside the identifiers, not instead of them — the successful commands are
+  already committed on the portal.
 
-  Разбирается результат, который **сам является** идентификатором (так отвечают
-  классические `*.add`). Ответ другой формы — `true` от `crm.deal.update`,
-  `{"item":{"id":…}}` от `crm.item.add` — попадает в пропуски с цитатой ответа, а
-  не превращается в правдоподобный `0`. Туда же попадает команда, ответившая
-  `null` или `""`: `ID` разбирает их в ноль как «поле не заполнено», но целым
-  результатом это значит, что не идентифицировано ничего, и молчаливый ноль был
-  бы единственным пропуском без ошибки рядом.
+  What is decoded is a result that **is** the identifier (the way the classic
+  `*.add` methods answer). A response of another shape — `true` from
+  `crm.deal.update`, `{"item":{"id":…}}` from `crm.item.add` — becomes a gap
+  quoting the response, rather than a plausible `0`. So does a command that
+  answered `null` or `""`: `ID` decodes those to zero as "the field is not
+  filled in", but as a whole result it means nothing was identified, and a
+  silent zero would be the only gap with no error beside it.
 
-  Проверено на живом портале: батч из 50 `crm.deal.add` → `IDs()` вернул 50
-  ненулевых идентификаторов по возрастанию, то есть в порядке добавления; батч
-  из `crm.deal.update` и `crm.deal.get` — два нуля и ошибка, называющая обе
-  команды и цитирующая их ответы. Всё созданное удалено этими же
-  идентификаторами, отсутствие проверено чтением.
+  Verified against a live portal: a batch of 50 `crm.deal.add` → `IDs()`
+  returned 50 non-zero identifiers in ascending order, that is, in the order of
+  addition; a batch of `crm.deal.update` and `crm.deal.get` — two zeros and an
+  error naming both commands and quoting their responses. Everything created was
+  deleted by those same identifiers, and its absence verified by reading.
+
 ### Changed
 
-- **`Pages`/`Scan` и `CallBatch`/`CallBatchChunked` на адресе v3 отказываются
-  работать** — `ErrV3WalkUnsupported` и `ErrV3BatchUnsupported`, до отправки
-  запроса.
+- **`Pages`/`Scan` and `CallBatch`/`CallBatchChunked` refuse to work on a v3
+  URL** — `ErrV3WalkUnsupported` and `ErrV3BatchUnsupported`, before a request is
+  sent.
 
-  У v3 нет курсора: `start` игнорируется, `next` и `total` в ответе
-  отсутствуют, страница задаётся параметром `pagination` (`page`, `limit`,
-  `offset`). Без отказа обход выглядел бы работающим: на живом портале `Pages`
-  по `tasks.task.list` прочитал первую страницу, не увидел `next` и отчитался о
-  **завершённом** обходе с `Err() == nil` — 2 строки из 423. Частичная выгрузка,
-  выглядящая как полная, — то, чего у обхода быть не должно.
+  v3 has no cursor: `start` is ignored, `next` and `total` are absent from the
+  response, and a page is selected by the `pagination` parameter (`page`,
+  `limit`, `offset`). Without the refusal a walk would look like it worked: on a
+  live portal `Pages` over `tasks.task.list` read the first page, saw no `next`
+  and reported a **completed** walk with `Err() == nil` — 2 rows out of 423. A
+  partial export that looks like a complete one is the one thing a walk must
+  never produce.
 
-  Метод `batch` у v3 есть, но это другой протокол: команды кладутся в **корень**
-  тела как `{"method": …, "query": {…}}`, ответ — **массив** в порядке отправки
-  (ключи команд отбрасываются), а первая упавшая команда обрывает весь запрос
-  вместо `result_error`. Поэтому `Batch`, `Ref`, `Halt` и `BatchResult` —
-  протокол v1 — отображать не на что, а частичной ошибки, ради которой
-  существует `BatchError`, там не бывает. Отказ заменяет собой ответ портала на
-  тело v1-батча: `BITRIX_REST_V3_EXCEPTION_INVALIDSELECTEXCEPTION`, «Не удается
-  распознать выражение select» — сообщение про `select` на запрос, где его нет.
+  v3 does have a `batch` method, but it is a different protocol: commands go
+  into the **root** of the body as `{"method": …, "query": {…}}`, the reply is
+  an **array** in the order sent (the command keys are discarded), and the first
+  failing command aborts the whole request instead of producing `result_error`.
+  So `Batch`, `Ref`, `Halt` and `BatchResult` — the v1 protocol — have nothing
+  to map onto, and the partial failure `BatchError` exists for does not happen
+  there. The refusal takes the place of the portal's answer to a v1 batch body:
+  `BITRIX_REST_V3_EXCEPTION_INVALIDSELECTEXCEPTION`, "cannot parse the select
+  expression" — a message about `select` in response to a request that has none.
 
-  Оба sentinel'а называют, чем пользоваться вместо них: `Core.Call` с
-  `pagination` и `Core.Call` с `batch`.
+  Both sentinels name what to use instead: `Core.Call` with `pagination`, and
+  `Core.Call` with `batch`.
 
-  На v1 не влияет: версия выводится из адреса, и обход с батчем на `/rest/`
-  работают как раньше.
+  v1 is unaffected: the version is derived from the URL, and a walk and a batch
+  on `/rest/` work as before.
 
-### Проверено на живом портале — REST 3.0
+### Verified against a live portal — REST 3.0
 
-Всё ниже — ответы облачного портала, снятые вызовами самого SDK.
+Everything below is a cloud portal's answers, captured through the SDK's own
+calls.
 
-- `.json`: `…/rest/api/1/токен/documentation` → 200,
-  `…/documentation.json` → 404 «Метод `documentation.json` не найден».
-- Конверт успеха совпадает с v1: `humanresources.employee.count` →
+- `.json`: `…/rest/api/1/TOKEN/documentation` → 200,
+  `…/documentation.json` → 404, "method `documentation.json` not found".
+- The success envelope matches v1's: `humanresources.employee.count` →
   `{"result":{"total":19},"time":{…}}`, `Unwrap(res.Result, "total")` = `19`.
-- Формы ошибок (9 разных): вложенная — `…METHODNOTFOUNDEXCEPTION` (404),
-  `…VALIDATION_REQUESTVALIDATIONEXCEPTION` (400, с `validation[{field:"id"}]`),
+- Error shapes (9 different ones): nested — `…METHODNOTFOUNDEXCEPTION` (404),
+  `…VALIDATION_REQUESTVALIDATIONEXCEPTION` (400, with `validation[{field:"id"}]`),
   `…ENTITYNOTFOUNDEXCEPTION`, `…UNKNOWNDTOPROPERTYEXCEPTION`,
   `…INVALIDSELECTEXCEPTION`, `…INVALIDFILTEREXCEPTION`, `…INVALIDJSONEXCEPTION`,
-  `…ACCESSDENIEDEXCEPTION` (401 на неверный токен), а также
-  `CRM_EMAIL_INVALID_REQUEST` без приставки; плоская — `INTERNAL_SERVER_ERROR`
-  (500) на том же адресе v3.
-- `errors.Is(err, ErrMethodNotFound)` = `true`, `CodeOf` = код v3 как пришёл.
-- Списки: у `tasks.task.list` на v3 нет ни `next`, ни `total`; `start`
-  **молча игнорируется** (та же первая страница), фильтр v1 (`{">ID": …}`)
-  отклоняется.
-- `batch`: работает в формате v3 через `Core.Call` (ответ — массив
-  `[{"total":19},{"items":[…]}]`); тело батча v1 отклоняется.
-- `documentation`: 177 методов, 25 из них доступны по GET. Через `Call` даёт
-  `Result == nil` без ошибки — конверта у ответа нет.
-- v1 на том же портале не изменился: `profile`, `batch`, `ERROR_METHOD_NOT_FOUND`.
+  `…ACCESSDENIEDEXCEPTION` (401 on a wrong token), and also
+  `CRM_EMAIL_INVALID_REQUEST` with no prefix; flat — `INTERNAL_SERVER_ERROR`
+  (500) on that same v3 URL.
+- `errors.Is(err, ErrMethodNotFound)` = `true`, `CodeOf` = the v3 code as it
+  arrived.
+- Lists: `tasks.task.list` on v3 has neither `next` nor `total`; `start` is
+  **silently ignored** (the same first page), and a v1 filter (`{">ID": …}`) is
+  rejected.
+- `batch`: works in the v3 format through `Core.Call` (the reply is the array
+  `[{"total":19},{"items":[…]}]`); a v1 batch body is rejected.
+- `documentation`: 177 methods, 25 of them available over GET. Through `Call` it
+  gives `Result == nil` with no error — the response has no envelope.
+- v1 on the same portal is unchanged: `profile`, `batch`,
+  `ERROR_METHOD_NOT_FOUND`.
 
-Не проверялось: OAuth-авторизация на v3 и `CallMultipart` на v3 (прогон шёл на
-вебхуке; v3 заявляет только JSON-тело).
+Not checked: OAuth authorization on v3, and `CallMultipart` on v3 (the run went
+over a webhook; v3 declares a JSON body only).
 
 ## [0.1.0] — 2026-08-04
 
-Первая версия. Заявленные возможности: универсальный вызов любого метода REST
-и авторизация приложений (вебхуки, OAuth, события установки, страница приложения).
+The first version. The declared capabilities: the universal call of any REST
+method, and application authorization (webhooks, OAuth, install events, the
+application page).
 
-`0.x` означает, что публичный API ещё может меняться между версиями: он
-устоится на обкатке в реальной интеграции, и только после этого имеет смысл
-`1.0.0`, который заморозит сигнатуры навсегда.
+`0.x` means the public API may still change between versions: it will settle
+during a shakedown in a real integration, and only after that does a `1.0.0`
+make sense — which will freeze the signatures for good.
 
 ### Added
 
-- **Таксономия кодов ошибок: `ErrorCode`, `Code`, `CodeOf`, sentinel-ошибки.**
-  Код ошибки сравнивается через `errors.Is`, а не строковым равенством:
-  опечатка в литерале компилируется, запускается и молча уводит выполнение
-  не в ту ветку.
+- **A taxonomy of error codes: `ErrorCode`, `Code`, `CodeOf`, sentinel errors.**
+  An error code is matched with `errors.Is`, not with string equality: a typo in
+  a literal compiles, runs, and quietly takes the wrong branch.
 
   ```go
   if errors.Is(err, b24.ErrMethodNotFound) { … }
   if errors.Is(err, b24.Code("CREATE_DYNAMIC_TYPE_RESTRICTED")) { … }
   ```
 
-  Сравнение регистронезависимо — портал шлёт `QUERY_LIMIT_EXCEEDED` в верхнем
-  регистре, а `expired_token` в нижнем, — и идёт **только по коду**:
-  `OVERLOAD_LIMIT` и `QUERY_LIMIT_EXCEEDED` оба приезжают с HTTP 503, поэтому
-  проверка по статусу спутала бы ручную блокировку с превышением лимита.
+  Matching is case-insensitive — the portal sends `QUERY_LIMIT_EXCEEDED`
+  upper-cased and `expired_token` lower-cased — and goes **on the code alone**:
+  `OVERLOAD_LIMIT` and `QUERY_LIMIT_EXCEEDED` both arrive with HTTP 503, so a
+  status-based check would confuse a manual block with a rate limit.
 
-  Набор кодов намеренно открытый (`ErrorCode` — строковый тип): портал выпускает
-  новые коды без предупреждения, и закрытое перечисление сделало бы новый код
-  невыразимым. Константы `Code*` — подсказка правописания для частых, а не
-  полный список.
+  The set of codes is deliberately open (`ErrorCode` is a string type): the
+  portal ships new codes without warning, and a closed enumeration would make a
+  new code inexpressible. The `Code*` constants are a spelling aid for the
+  frequent ones, not a complete list.
 
-  Найдено при переносе туториалов на v0.1.0: они писались против `errors.Is`,
-  и без этого оставалось строковое сравнение.
+  Found while porting the tutorials onto v0.1.0: they were written against
+  `errors.Is`, and without this all that was left was string comparison.
 
 - LICENSE (MIT).
-- CI на GitHub Actions: сборка, `go vet`, проверка форматирования `gofmt`,
-  тесты с детектором гонок (`go test -race`).
+- CI on GitHub Actions: the build, `go vet`, the `gofmt` formatting check, and
+  tests with the race detector (`go test -race`).
 - `.gitignore`, `CHANGELOG.md`.
-- Юнит-тесты текущего поведения (30 тестов, `httptest`, без сети):
-  `internal/rest` (вызовы, ошибки, ретраи, multipart, сборка URL),
-  ядро (подстановка `auth`, опции, nil-безопасность), `oauth`
-  (обмен кода, продление, ошибки, `AuthorizeURL`), парсеры событий приложения.
-- Разбор событий приложения из `*http.Request`: `ParseOnAppInstallRequest`,
-  `ParseOnAppUninstallRequest` (формат выбирается по `Content-Type`) и
-  `ParseOnAppInstallForm`, `ParseOnAppUninstallForm` для `url.Values`.
-  Битрикс24 присылает события как `application/x-www-form-urlencoded`
-  с ключами вида `auth[access_token]` — прежние JSON-парсеры на реальном
-  событии не срабатывали.
-- Токены в `AppAuth`: `AccessToken`, `RefreshToken`, `ExpiresIn`, `Scope`.
-  Без них событие установки не давало главного — авторизационных данных.
-- `AppAuth.VerifyApplicationToken` — сверка `application_token` входящего
-  события с сохранённым при установке, сравнение константное по времени.
+- Unit tests for the current behaviour (30 tests, `httptest`, no network):
+  `internal/rest` (calls, errors, retries, multipart, URL assembly), the core
+  (`auth` injection, options, nil safety), `oauth` (code exchange, renewal,
+  errors, `AuthorizeURL`), and the application event parsers.
+- Parsing application events out of an `*http.Request`:
+  `ParseOnAppInstallRequest`, `ParseOnAppUninstallRequest` (the format is chosen
+  by `Content-Type`) and `ParseOnAppInstallForm`, `ParseOnAppUninstallForm` for
+  `url.Values`. Bitrix24 sends events as `application/x-www-form-urlencoded`
+  with keys of the form `auth[access_token]` — the previous JSON parsers did not
+  fire on a real event.
+- Tokens in `AppAuth`: `AccessToken`, `RefreshToken`, `ExpiresIn`, `Scope`.
+  Without them the install event did not deliver the main thing — the
+  authorization data.
+- `AppAuth.VerifyApplicationToken` — checking the `application_token` of an
+  inbound event against the one saved at install time, compared in constant
+  time.
 - `AppRequest`, `ParseAppRequest`, `ParseAppRequestForm`,
-  `AppRequest.ClientEndpoint` и `NewClientFromAppRequest` — разбор POST-данных,
-  которые Битрикс24 передаёт странице приложения, и создание клиента из них.
-  Читается только тело запроса: токены не принимаются из query-строки.
-  `DOMAIN` проверяется на то, что это host — подделанное значение не может
-  превратиться в произвольный URL.
-- `Core.Call` — универсальный вызов, возвращающий вместе с результатом
-  служебные поля ответа: `Total` (всего записей), `Next` (смещение следующей
-  страницы) и `Time`. Без них постраничный вывод был невозможен. `CallJSON`
-  работает как раньше и возвращает только `result`.
-- `oauth.TokenResponse`: поля `Expires` (момент истечения access-токена)
-  и `UserID` (для кого выдан токен).
-- Автоматическое продление access-токена: опция `WithTokenRefresher`.
-  При ошибке `expired_token` SDK один раз продлевает токен и повторяет запрос;
-  продления по таймеру не выполняются. Одновременные запросы делят одно
-  продление, а неудачное продление не повторяется для того же токена — лишняя
-  нагрузка на сервер авторизации грозит блокировкой приложения.
-  Повтор работает и для загрузки файлов: файлы буферизуются до первой попытки.
-- `oauth.Refresher` (`oauth.NewRefresher`) — готовая реализация продления:
-  хранит актуальный refresh-токен с учётом ротации и отдаёт новую пару
-  в колбэк для сохранения. `client_secret` в REST-клиент не попадает.
-- `Core.AccessToken` — текущий access-токен клиента.
+  `AppRequest.ClientEndpoint` and `NewClientFromAppRequest` — parsing the POST
+  data Bitrix24 passes to an application page, and building a client from it.
+  Only the request body is read: tokens are not accepted from the query string.
+  `DOMAIN` is checked for being a host — a forged value cannot turn into an
+  arbitrary URL.
+- `Core.Call` — the universal call, returning the response's pagination metadata
+  along with the result: `Total` (the total number of records), `Next` (the
+  offset of the following page) and `Time`. Without them pagination was
+  impossible. `CallJSON` works as before and returns only `result`.
+- `oauth.TokenResponse`: the fields `Expires` (the moment the access token
+  expires) and `UserID` (who the token was issued for).
+- Automatic renewal of the access token: the `WithTokenRefresher` option. On an
+  `expired_token` error the SDK renews the token once and replays the request;
+  there is no renewal on a timer. Concurrent requests share one renewal, and a
+  failed renewal is not repeated for the same token — extra load on the
+  authorization server risks getting the application blocked. The replay works
+  for file uploads too: files are buffered before the first attempt.
+- `oauth.Refresher` (`oauth.NewRefresher`) — a ready implementation of renewal:
+  it keeps the current refresh token, rotation included, and hands the new pair
+  to a callback to be persisted. `client_secret` never reaches the REST client.
+- `Core.AccessToken` — the client's current access token.
 
+- **`WithIdempotent` — the idempotency axis in retries.** The decision to retry
+  is now made on the question "did the request execute", not "was the error
+  transient":
+  - `QUERY_LIMIT_EXCEEDED` — the limiter refused **before** execution, so a
+    replay cannot duplicate anything: retried always, as before. **The default
+    behaviour has not changed.**
+  - A network failure, a timeout, an unreadable body, a 5xx with no code are
+    **ambiguous**: the request may have executed. They used not to be retried at
+    all; now they can be allowed a retry for a specific call through
+    `WithIdempotent()`.
+  - `Pages`/`Scan` retry a page themselves — walking a list is a read, and
+    without this one dropped connection on page 40 threw away the entire walk.
+  - A batch and `CallMultipart` are not retried on an ambiguous failure: a batch
+    may hold commands that already committed, and an upload would leave a second
+    copy.
 
-- **`WithIdempotent` — ось идемпотентности в повторах.** Решение о повторе
-  теперь принимается по вопросу «выполнился ли запрос», а не «временная ли
-  ошибка»:
-  - `QUERY_LIMIT_EXCEEDED` — лимитер отказал **до** выполнения, поэтому повтор
-    ничего не задвоит: повторяется всегда, как и раньше. **Поведение по
-    умолчанию не изменилось.**
-  - Сетевой сбой, таймаут, нечитаемое тело, 5xx без кода — **неоднозначны**:
-    запрос мог выполниться. Раньше они не повторялись вовсе; теперь их можно
-    разрешить к повтору для конкретного вызова через `WithIdempotent()`.
-  - `Pages`/`Scan` повторяют страницу сами — обход списка это чтение, и без
-    этого один обрыв связи на 40-й странице бросал весь обход.
-  - Батч и `CallMultipart` не повторяются на неоднозначном отказе: в батче могут
-    быть уже закоммиченные команды, загрузка оставила бы вторую копию.
+  **A walk retries a page and `Call(ctx, "crm.deal.list", …)` does not**, even
+  though the method is the same. The asymmetry is deliberate, and it is **not
+  about the name**. A walk knows what it is doing by construction: a `Pager` can
+  only re-ask the method it was built with, moving a cursor, and no set of
+  options will make it write. `Call` has only the string it was handed — and
+  reading intent out of a string is what the SDK will not do: the rule "`*.list`
+  is a read" would be a guess about every family Bitrix24 has already shipped
+  and every one it ships next, applied silently, and on the side where being
+  wrong means duplicates. The universal call is universal precisely because the
+  name is not interpreted — so on their own reading calls, the caller puts
+  `WithIdempotent` there.
 
-  **Обход повторяет страницу, а `Call(ctx, "crm.deal.list", …)` — нет**, хотя
-  метод тот же. Асимметрия намеренная, и она **не про имя**. Обход знает, что
-  делает, по построению: `Pager` умеет только переспрашивать метод, с которым его
-  создали, двигая курсор, и никакой набор опций не заставит его писать. У `Call`
-  есть только строка, которую передали, — а вычитывать из строки намерение SDK
-  не станет: правило «`*.list` — это чтение» было бы догадкой обо всех
-  семействах, которые Битрикс24 уже выпустил, и обо всех, которые выпустит,
-  применяемой молча и с той стороны, где ошибка означает дубли. Универсальный
-  вызов универсален ровно потому, что имя не интерпретируется, — поэтому на своих
-  читающих вызовах `WithIdempotent` ставит вызывающий.
+  The rule itself is now held by a test, not by prose alone: the same
+  `crm.deal.list` is retried inside a walk and is not retried through `Call`.
+  The test fails if the asymmetry is "closed" the easiest way — by guessing from
+  the name's suffix.
 
-  Само правило теперь держит тест, а не только текст: тот же `crm.deal.list`
-  повторяется внутри обхода и не повторяется через `Call`. Тест падает, если
-  асимметрию «закрыть» самым простым способом — угадыванием по суффиксу имени.
+  `Core.Call` and `Core.CallJSON` gained a variadic `...CallOption` parameter.
+  For ordinary calls that is compatible; the only thing that breaks is assigning
+  the method to a variable of a function type.
+- **`b24test`** — a fake portal and fixtures, so that an integration's code is
+  tested without a network and without a real portal. `NewPortal` answers by
+  method name and records the requests; `Result`, `ListResult`,
+  `WrappedListResult`, `BatchResult`, `ErrorBody`, `InstallForm`,
+  `UninstallForm`, `AppPageForm` assemble responses in the form the bytes arrive
+  in from the portal.
+  - `OnError` fills in the **real** HTTP status of the code (`StatusFor`):
+    `QUERY_LIMIT_EXCEEDED` — 503, `expired_token` — 401. At 200 the handling of
+    these errors cannot be tested, and they are exactly the ones that break
+    integrations.
+  - `BatchResult` reproduces what naive decoders trip over: an empty section
+    renders as `[]` and a non-empty one as `{}`, both inside one envelope.
+  - The values in the fixtures are placeholders, taken from the documentation's
+    examples: fixtures get committed, and a real token in one would mean leaked
+    access.
+- **`llms.txt`** — an entry point for an AI agent writing an integration (the
+  [llmstxt.org](https://llmstxt.org) standard). The main section: **method names
+  and their parameters are not held in the SDK** — the call is universal, which
+  is why an agent gets this wrong most often; the file sends it to the official
+  Bitrix24 documentation MCP server for them and forbids guessing outright.
+  After that: the seven things an agent gets wrong with this SDK specifically,
+  and the traps that cost data rather than an error (a batch chain without
+  `Halt`, a partial batch failure, a multifield row without an `ID`).
+- **`example_test.go`** — the same recipes as in `llms.txt`, but compilable. A
+  recipe that stopped compiling is a recipe that would lead an agent into a dead
+  end.
 
-  `Core.Call` и `Core.CallJSON` получили вариадический параметр `...CallOption`.
-  Для обычных вызовов это совместимо; сломается только присваивание метода
-  переменной функционального типа.
-- **`b24test`** — фейковый портал и фикстуры, чтобы код интеграции тестировался
-  без сети и без настоящего портала. `NewPortal` отвечает по именам методов и
-  записывает запросы; `Result`, `ListResult`, `WrappedListResult`,
-  `BatchResult`, `ErrorBody`, `InstallForm`, `UninstallForm`, `AppPageForm`
-  собирают ответы в том виде, в каком байты приходят с портала.
-  - `OnError` подставляет **настоящий** HTTP-статус кода (`StatusFor`):
-    `QUERY_LIMIT_EXCEEDED` — 503, `expired_token` — 401. На 200 обработку этих
-    ошибок проверить нельзя, а именно они и ломают интеграции.
-  - `BatchResult` воспроизводит то, на чём спотыкаются наивные декодеры: пустая
-    секция рендерится как `[]`, непустая как `{}`, и обе в одном конверте.
-  - Значения в фикстурах — подставные, из примеров документации: фикстуры
-    попадают в репозиторий, и настоящий токен в них означал бы утёкший доступ.
-- **`llms.txt`** — точка входа для ИИ-агента, пишущего интеграцию (стандарт
-  [llmstxt.org](https://llmstxt.org)). Главный раздел: **имена методов и их
-  параметры в SDK не хранятся** — вызов универсален, поэтому агент чаще всего
-  ошибается именно тут; файл отправляет за ними к официальному MCP-серверу
-  документации Bitrix24 и прямо запрещает угадывать. Дальше — семь вещей,
-  которые агент делает не так именно с этим SDK, и ловушки, которые стоят
-  данных, а не ошибки (цепочка батча без `Halt`, частичная ошибка батча, строка
-  multifield без `ID`).
-- **`example_test.go`** — те же рецепты, что в `llms.txt`, но компилируемые.
-  Рецепт, переставший собираться, — это рецепт, который увёл бы агента в тупик.
-
-- **Разбор ответа** — четыре точки трения, всплывшие при написании туториалов по
-  официальной документации (каждый прогнан против живого портала):
-  - `ID` — идентификатор, разбирающийся и из JSON-числа, и из строки. Портал
-    отдаёт то одно, то другое, иногда в рамках одного сценария (`disk.*` →
-    `"ID": 6687`, `tasks.*` → `"id": "3711"`), поэтому обычное `int`-поле
-    ломается на половине API. Годится и для поля структуры, и для ответа,
-    который сам является идентификатором. Обратно сериализуется числом.
-  - `Unwrap` — снимает одноключевую обёртку (`{"task": {…}}`, `{"products": […]}`)
-    без структуры ради одного поля. Встречалось в 5 туториалах из 12.
-  - `UnwrapFold` — то же, но игнорируя регистр и подчёркивания, для случая, когда
-    портал переименовывает поле между запросом и ответом (`UF_TASK_WEBDAV_FILES`
-    → `ufTaskWebdavFiles`). При неоднозначном совпадении сообщает «не найдено»,
-    а не выбирает наугад. `Keys` показывает, что реально пришло.
-  - `IsEmpty` — пустое поле приходит как `null`, `""`, `false`, `[]` или `{}`;
-    числовой `0` пустым не считается.
-- **`MultifieldAdd` / `MultifieldSet` / `MultifieldDelete`** — строки
-  `crm_multifield` (телефоны, почта). Набор ключей в строке решает, что сделает
-  сервер, и на проводе это никак не обозначено; строки, не упомянутые в запросе,
-  остаются как были, поэтому удаление обязано быть явным. Все три формы
-  подтверждены на живом портале.
-- `.gitattributes` — нормализация переводов строк. Без него при
-  `core.autocrlf=true` рабочая копия получает CRLF, и `gofmt -l .` (та самая
-  проверка, что в CI) локально ругается на все файлы сразу.
-- **Обход списков** — `Core.Pages` (по курсору сервера) и `Core.Scan` (по
-  идентификатору, для больших выгрузок: `start=-1` отключает подсчёт строк,
-  поэтому глубокая страница стоит столько же, сколько первая).
-  - `Pager` — структура с `Next`/`Rows`/`Err`, а не функция-итератор: `Next`
-    возвращает `false` и в конце списка, и при ошибке, поэтому ошибке нужно
-    место **после** цикла, иначе оборвавшийся обход неотличим от завершившегося.
-  - Знает семейства с нестандартной формой: `crm.item.*` (строки в `items`,
-    строчный `id`), `tasks.task.*` (возвращает `id`, сортирует по `ID`),
-    `catalog.product.*`, `user`/`department` (верхнеуровневые `SORT`/`ORDER`),
-    `im.department.colleagues` (потребляет `OFFSET`, а не `start`). Для
-    остальных — `WithRowPath`, `WithIDField`, `WithCursorParam`, `WithPageSize`.
-  - `ErrCursorStalled` — метод, игнорирующий курсор, отвечает валидным успехом
-    бесконечно; без этой проверки обход крутился бы за счёт лимитов портала,
-    пока не сломается что-то ещё.
-  - Параметры вызывающего не мутируются, включая **вложенные** карты: `Scan`
-    пишет границу id в `filter`, и поверхностной копии тут недостаточно.
-- **`rest.batch`** — до 50 вызовов одним запросом, за **один** токен лимита
-  **частоты** вместо одного на команду:
-  - `Batch` — сборка команд (`Add` с автоматическим id, `AddAs` со своим),
-    `Core.CallBatch` — выполнение.
-  - `Ref` — подстановка `$result[...]`: результат одной команды уходит в
-    параметры следующей. Отказывается строить плейсхолдер, который сервер
-    прочитал бы неправильно (пробел, `$`, скобки), потому что на сервере такой
-    плейсхолдер **не даёт ошибки** — обход останавливается на последнем
-    разрешённом предке и подставляет его, то есть тихо подставляется не то.
-  - `Batch.Halt` — остановка на первой упавшей команде. Для цепочки обязательна:
-    у упавшей команды `$result` подставляется **как литерал**, и следующая
-    команда выполняется с испорченным параметром.
-  - `Core.CallBatchChunked` — режет независимые команды по 50 и склеивает
-    результаты. Для цепочек не годится: `$result` не переживает границу чанка.
-  - `BatchResult` — результаты, ошибки и `Next`/`Total` по каждой команде;
-    `Executed` отличает «упала» от «не выполнялась из-за Halt».
-  - `BatchError` — ошибка батча **частичная**: сервер отвечает HTTP 200 и кладёт
-    неудачи в `result_error`, поэтому результат возвращается вместе с ошибкой и
-    его нельзя выбрасывать — повтор всего батча переисполнил бы уже
-    закоммиченные команды.
+- **Reading a result** — four points of friction that surfaced while writing the
+  tutorials against the official documentation (each one run against a live
+  portal):
+  - `ID` — an identifier that decodes both from a JSON number and from a string.
+    The portal answers with one or the other, sometimes within one workflow
+    (`disk.*` → `"ID": 6687`, `tasks.*` → `"id": "3711"`), so an ordinary `int`
+    field breaks on half the API. It suits a struct field as well as a response
+    that is itself an identifier. It marshals back as a number.
+  - `Unwrap` — strips a single-key wrapper (`{"task": {…}}`, `{"products": […]}`)
+    without a struct for the sake of one field. Met in 5 tutorials out of 12.
+  - `UnwrapFold` — the same, but ignoring case and underscores, for when the
+    portal renames a field between the request and the response
+    (`UF_TASK_WEBDAV_FILES` → `ufTaskWebdavFiles`). On an ambiguous match it
+    reports "not found" rather than picking at random. `Keys` shows what actually
+    came back.
+  - `IsEmpty` — an empty field arrives as `null`, `""`, `false`, `[]` or `{}`; a
+    numeric `0` does not count as empty.
+- **`MultifieldAdd` / `MultifieldSet` / `MultifieldDelete`** — the rows of
+  `crm_multifield` (phones, emails). The set of keys in a row decides what the
+  server does, and nothing on the wire marks this; rows not mentioned in the
+  request are left as they were, so deleting has to be explicit. All three forms
+  confirmed against a live portal.
+- `.gitattributes` — line-ending normalization. Without it, at
+  `core.autocrlf=true` the working copy gets CRLF, and `gofmt -l .` — the very
+  check CI runs — complains locally about every file at once.
+- **Walking lists** — `Core.Pages` (by the server's cursor) and `Core.Scan` (by
+  identifier, for big exports: `start=-1` turns off the row count, so a deep
+  page costs what the first one does).
+  - `Pager` is a struct with `Next`/`Rows`/`Err`, not an iterator function:
+    `Next` returns `false` both at the end of a list and on an error, so the
+    error needs a place **after** the loop — otherwise a walk that broke off is
+    indistinguishable from one that finished.
+  - It knows the families with a non-standard shape: `crm.item.*` (rows under
+    `items`, a lowercase `id`), `tasks.task.*` (answers `id`, sorts on `ID`),
+    `catalog.product.*`, `user`/`department` (top-level `SORT`/`ORDER`),
+    `im.department.colleagues` (consumes `OFFSET`, not `start`). For the rest —
+    `WithRowPath`, `WithIDField`, `WithCursorParam`, `WithPageSize`.
+  - `ErrCursorStalled` — a method that ignores the cursor answers with a valid
+    success forever; without this check a walk would spin at the expense of the
+    portal's limits until something else broke.
+  - The caller's parameters are not mutated, **nested** maps included: `Scan`
+    writes the id boundary into `filter`, and a shallow copy is not enough here.
+- **`rest.batch`** — up to 50 calls in one request, for **one** token of the
+  **frequency** limit instead of one per command:
+  - `Batch` — assembling commands (`Add` with an automatic id, `AddAs` with your
+    own), `Core.CallBatch` — running them.
+  - `Ref` — the `$result[...]` substitution: one command's result goes into the
+    parameters of the next. It refuses to build a placeholder the server would
+    read wrongly (a space, a `$`, brackets), because on the server such a
+    placeholder **does not produce an error** — the walk stops at the last
+    resolved ancestor and substitutes that, which means the wrong thing is
+    substituted silently.
+  - `Batch.Halt` — stopping at the first failing command. Mandatory for a chain:
+    a failed command's `$result` is substituted **as a literal**, and the next
+    command runs with a corrupted parameter.
+  - `Core.CallBatchChunked` — cuts independent commands at 50 and stitches the
+    results back together. Not suitable for chains: `$result` does not survive a
+    chunk boundary.
+  - `BatchResult` — per-command results, errors and `Next`/`Total`; `Executed`
+    tells "it failed" from "it never ran because of Halt".
+  - `BatchError` — a batch failure is **partial**: the server answers HTTP 200
+    and puts the failures in `result_error`, so the result is returned with the
+    error and must not be discarded — re-running the whole batch would
+    re-execute the commands that already committed.
   - `MaxBatchCommands`, `ErrBatchLengthExceeded`, `ErrBadRef`.
 
-  Батч длиннее 50 команд не отправляется, а отклоняется: сервер отвечает на
-  такой батч per-command ошибкой `ERROR_BATCH_LENGTH_EXCEEDED` на каждую лишнюю
-  команду, и результат выглядит как частичный успех.
+  A batch longer than 50 commands is not sent, it is rejected: the server
+  answers such a batch with a per-command `ERROR_BATCH_LENGTH_EXCEEDED` for
+  every command over the limit, and the result looks like a partial success.
 
-  **Батч экономит лимит частоты, но не работу.** Портал всё равно выполняет все
-  пятьдесят команд, одну за другой, и всё равно списывает их время с лимита
-  **ресурсоёмкости** (секунды `operating` в блоке `time` ответа). Счётчик этот
-  ведётся **по методам**, и батч списывается на свой собственный: замер на живом
-  портале показал, что после батча из двадцати `crm.deal.add` счётчик самого
-  `crm.deal.add` вырос ровно на одно создание — на то единственное, что шло
-  отдельным вызовом, — тогда как счётчик `batch` за два подряд батча по 15
-  созданий прибавил ≈4 секунды на каждый. Батч переносит давление с одного лимита
-  на другой, а не убирает его.
+  **A batch saves the frequency limit, not the work.** The portal still runs all
+  fifty commands, one after another, and still charges their time to the
+  **resource-intensity** limit (the `operating` seconds in the response's `time`
+  block). That counter is kept **per method**, and a batch is charged on its
+  own: a measurement against a live portal showed that after a batch of twenty
+  `crm.deal.add` the counter of `crm.deal.add` itself grew by exactly one create
+  — the single one that went as a separate call — while the `batch` counter, over
+  two consecutive batches of 15 creates, added ≈4 seconds each. A batch moves
+  the pressure from one limit to the other; it does not remove it.
 
-  **И батч идёт столько, сколько идут все его команды вместе** — внутри **одного**
-  HTTP-запроса. Замерено: 50 `crm.deal.add` — **28,5 секунды** в одном запросе
-  (20 команд — 12,0 с, 15 команд — 8,1 с), около 0,6 с на команду, команды
-  исполняются последовательно.
+  **And a batch takes as long as all of its commands together** — inside **one**
+  HTTP request. Measured: 50 `crm.deal.add` — **28.5 seconds** in one request
+  (20 commands — 12.0 s, 15 commands — 8.1 s), about 0.6 s per command, the
+  commands running sequentially.
 
-  Практическое следствие острое, и стоит оно данных. `http.Client{Timeout: 30s}`
-  оборвёт соединение **после** того, как портал создал часть сделок. Это
-  неоднозначный отказ — SDK его не повторяет, и правильно делает: повтор создал
-  бы их второй раз, — но результат теряется вместе с идентификаторами уже
-  созданных сущностей. Батч записи ограничивают тем, сколько он реально идёт:
-  дедлайном `ctx` и таймаутом HTTP-клиента выше ожидаемой суммы. У клиента SDK по
-  умолчанию таймаута нет, поэтому попадается на это только код, который его
-  выставил.
+  The practical consequence is sharp, and it costs data.
+  `http.Client{Timeout: 30s}` cuts the connection **after** the portal has
+  created part of the deals. That is an ambiguous failure — the SDK does not
+  replay it, and rightly so: a replay would create them a second time — but the
+  result is lost, and with it the identifiers of the entities already created. A
+  batch of writes is bounded by what it really takes: by the deadline of the
+  `ctx` and by an HTTP client timeout above the expected total. The SDK's client
+  has no timeout by default, so this only catches code that set one.
 
-  **Команды уходят на сервер в порядке добавления, а не в алфавитном.** Это не
-  косметика: сервер исполняет команды в том порядке, в каком они идут в JSON, и
-  первая реализация складывала их в `map[string]any`, ключи которой
-  `encoding/json` **сортирует**. Связанный батч тогда мог выполнить потребителя
-  раньше производителя, а `$result[…]` — указать на команду, которая ещё не
-  отработала.
+  **Commands go to the server in the order they were added, not in alphabetical
+  order.** This is not cosmetic: the server executes commands in the order they
+  appear in the JSON, and the first implementation put them into a
+  `map[string]any`, whose keys `encoding/json` **sorts**. A chained batch could
+  then run the consumer before the producer, and `$result[…]` could point at a
+  command that had not run yet.
 
-  Отказ маскировался: автоматические `cmd1…cmd9` сортируются в нужном порядке, а
-  `cmd10` идёт раньше `cmd2`; именованная команда ломала цепочку сразу
-  (`"address_11" < "cmd1"`). И он разрушителен — без `Halt` сервер не считает
-  неразрешённый `$result` ошибкой, а подставляет текст плейсхолдера как литерал,
-  и потребитель записывает строку, собранную из него.
+  The failure was masked: the automatic `cmd1…cmd9` sort into the right order,
+  but `cmd10` comes before `cmd2`; a named command broke a chain immediately
+  (`"address_11" < "cmd1"`). And it is destructive — without `Halt` the server
+  does not treat an unresolved `$result` as an error, it substitutes the
+  placeholder's text as a literal, and the consumer writes down a string
+  assembled out of it.
 
-  Найдено прогоном туториалов на живом портале до публикации тега: цепочка
-  `crm.contact.add → crm.requisite.add → crm.address.add` падала с
-  `ENTITY_ID is not defined or invalid`, потому что адрес уходил первым.
-  Порядок теперь закреплён тремя тестами, снимающими тело запроса побайтово, —
-  разбор в карту уничтожает ровно то, что проверяется.
+  Found by running the tutorials against a live portal before the tag was
+  published: the chain `crm.contact.add → crm.requisite.add → crm.address.add`
+  failed with `ENTITY_ID is not defined or invalid`, because the address went
+  first. The order is now held by three tests that capture the request body byte
+  for byte — parsing it into a map destroys exactly what is being checked.
 
 ### Removed
 
-- **Сгенерированные обёртки методов REST.** Удалены `zz_generated_*.go`
-  (169 методов), `methods.list`, генератор `cmd/sdkgen` и `internal/sdkgen`,
-  а также шаг CI, сверявший генерат со списком.
+- **The generated REST method wrappers.** `zz_generated_*.go` (169 methods),
+  `methods.list`, the `cmd/sdkgen` generator and `internal/sdkgen` were removed,
+  along with the CI step that checked the generated code against the list.
 
-  Причина: каждая обёртка сводилась к
-  `func(ctx, params any) (json.RawMessage, error)` вокруг `CallJSON` — то есть
-  не давала ни проверки параметров на компиляции, ни типизированного
-  результата, ни документации сверх прямого вызова. При этом она требовала
-  сопровождения и по определению отставала от API: метод, вышедший после
-  релиза SDK, был недоступен, пока список не обновят.
+  The reason: every wrapper came down to
+  `func(ctx, params any) (json.RawMessage, error)` around `CallJSON` — that is,
+  it gave neither compile-time checking of parameters, nor a typed result, nor
+  documentation beyond the direct call. Meanwhile it demanded maintenance and
+  lagged behind the API by definition: a method released after the SDK was
+  unreachable until the list was updated.
 
-  Первая версия SDK заявляет универсальный вызов REST — им весь API доступен
-  сразу. Типизация вернётся позже и аддитивно, с настоящими типами параметров
-  и результатов.
+  The first version of the SDK declares the universal REST call — through it the
+  whole API is available at once. Typed methods will come back later and
+  additively, with real parameter and result types.
 
-  **Ломающее изменение** (до `v1.0.0`, поэтому допустимо). Было:
+  **A breaking change** (before `v1.0.0`, and therefore permissible). It was:
 
   ```go
   res, err := client.CRM().Deal().Add(ctx, params)
   ```
 
-  Стало:
+  It is now:
 
   ```go
   res, err := client.Core().Call(ctx, "crm.deal.add", params)
   ```
 
-  Заодно удалён `AppScope.InstallFinish` — обёртка того же рода; вызывается как
+  `AppScope.InstallFinish` — a wrapper of the same kind — was removed along with
+  them; it is called as
   `client.Core().CallJSON(ctx, "installFinish", params)`.
 
 ### Fixed
 
-- `ParseAppRequest` не находил `DOMAIN` и не мог собрать клиента. Портал делит
-  данные страницы приложения: `DOMAIN`, `PROTOCOL`, `LANG` и `APP_SID` приходят
-  в query-строке, а токены и остальные поля — в теле запроса. Теперь эти четыре
-  поля читаются и из query, а любые реквизиты — по-прежнему только из тела:
-  токен, переданный в URL, игнорируется. Найдено на живом портале.
-- `AppRequest` дополнен полями, которые портал присылает помимо описанных
-  в документации: `ServerEndpoint`, `ApplicationToken`, `ApplicationScope`,
-  `Placement`, `PlacementOptions`. `ApplicationToken` со страницы приложения
-  позволяет сразу проверять подлинность входящих событий.
-- `AppAuth` дополнен полями `Expires` (момент истечения access-токена)
-  и `UserID`, а `OnAppInstallEvent` — полем `EventHandlerID`. Все три приходят
-  в реальном событии ONAPPINSTALL и не описаны в документации.
-  Фикстуры событий и страницы приложения заменены на снятые с живого портала.
+- `ParseAppRequest` did not find `DOMAIN` and could not build a client. The
+  portal splits the application page's data: `DOMAIN`, `PROTOCOL`, `LANG` and
+  `APP_SID` arrive in the query string, while the tokens and the remaining
+  fields arrive in the request body. Those four fields are now read from the
+  query as well, and any credentials still come from the body only: a token
+  passed in the URL is ignored. Found against a live portal.
+- `AppRequest` gained the fields the portal sends beyond the documented ones:
+  `ServerEndpoint`, `ApplicationToken`, `ApplicationScope`, `Placement`,
+  `PlacementOptions`. The `ApplicationToken` from the application page makes it
+  possible to verify the authenticity of inbound events right away.
+- `AppAuth` gained the fields `Expires` (the moment the access token expires)
+  and `UserID`, and `OnAppInstallEvent` gained `EventHandlerID`. All three
+  arrive in a real ONAPPINSTALL event and are not documented. The event and
+  application page fixtures were replaced with ones captured from a live portal.
 
 ### Changed
 
-- Код ошибки теперь разбирается и из ответов с не-2xx статусом. Портал
-  присылает `QUERY_LIMIT_EXCEEDED` с HTTP 503, а `expired_token` — с 401;
-  прежде код таких ошибок терялся, из-за чего повтор при превышении лимита
-  не срабатывал никогда.
-- Секреты больше не попадают в текст ошибок: из ошибок транспорта убирается
-  URL запроса, в котором находятся код вебхука либо `client_secret`
-  и `refresh_token`.
-- `injectAuth` больше не дописывает токен в map вызывающего, а копирует её;
-  параметры-структуры теперь тоже поддерживаются в OAuth-вызовах. То же для
-  multipart: `auth` не попадает в map параметров вызывающего.
-- Доступ к access-токену внутри клиента синхронизирован: `SetAccessToken`
-  во время выполняющихся запросов больше не даёт состояния гонки.
-- Пауза между повторами прерывается по отмене контекста.
-- `oauth`: проверяется статус ответа сервера авторизации, ответ не в формате
-  JSON (например, HTML-заглушка шлюза) даёт внятную ошибку с кодом и фрагментом
-  тела; размер ответа ограничен.
-- README: разделы про события установки и про приложение в интерфейсе
-  переписаны под работающий способ разбора; добавлены разделы про постраничный
-  вывод, автопродление токенов и обработку ошибок; в разделе OAuth появился
-  первый шаг протокола (`AuthorizeURL`); дублирующиеся разделы про генератор
-  объединены.
-- Документация пакетов (`doc.go` и `oauth`): обзор сценариев авторизации
-  и универсального вызова — то, что видно первым на pkg.go.dev.
-- `CONTRIBUTING.md`: правила разработки, стиля, безопасности, работы
-  с генератором и порядок релиза.
+- An error code is now parsed out of responses with a non-2xx status as well.
+  The portal sends `QUERY_LIMIT_EXCEEDED` with HTTP 503 and `expired_token` with
+  401; the code of such errors used to be lost, which meant the retry on a rate
+  limit never fired.
+- Secrets no longer reach error texts: the request URL, which holds either the
+  webhook code or the `client_secret` and the `refresh_token`, is removed from
+  transport errors.
+- `injectAuth` no longer appends the token to the caller's map, it copies it;
+  struct parameters are now supported in OAuth calls too. The same for
+  multipart: `auth` does not reach the caller's parameter map.
+- Access to the access token inside the client is synchronized:
+  `SetAccessToken` during in-flight requests no longer produces a data race.
+- The pause between retries is interrupted when the context is cancelled.
+- `oauth`: the authorization server's response status is checked, a response
+  that is not JSON (an HTML gateway stub, for instance) produces a clear error
+  with a code and a fragment of the body, and the response size is bounded.
+- README: the sections on install events and on an application in the interface
+  were rewritten around the way that actually parses; sections on pagination,
+  automatic token renewal and error handling were added; the OAuth section
+  gained the protocol's first step (`AuthorizeURL`); the duplicate sections on
+  the generator were merged.
+- Package documentation (`doc.go` and `oauth`): an overview of the
+  authorization scenarios and of the universal call — what is seen first on
+  pkg.go.dev.
+- `CONTRIBUTING.md`: the rules of development, style and security, working with
+  the generator, and the release order.
 
-### Проверено на живом портале
+### Verified against a live portal
 
-- Постраничный вывод: `Total` и `Next` на списке из 501 записи, обход всех
-  страниц до `Next == nil`.
-- Коды ошибок из ответов с не-2xx статусом: `insufficient_scope` (401),
-  `expired_token` (401), `ERROR_METHOD_NOT_FOUND`.
-- Автопродление на по-настоящему истёкшем токене: одно продление, запрос
-  повторён успешно, следующий вызов дополнительного продления не потребовал.
-- Ротация refresh-токена: второе продление проходит новым токеном.
-- `expires`, `expires_in`, `user_id`, `client_endpoint` в ответе сервера
-  авторизации.
-- `VerifyApplicationToken` на настоящем `application_token`.
-- Разбор данных страницы приложения (после исправления выше).
-- Разбор события ONAPPINSTALL: событие получено с портала на публичный адрес
-  и разобрано полностью — form-кодировка, вложенность `auth[...]`, оба токена,
-  `application_token`, `client_endpoint`. Формат `expires_in` строкой
-  подтверждён.
+- Pagination: `Total` and `Next` on a list of 501 records, walking every page
+  until `Next == nil`.
+- Error codes out of responses with a non-2xx status: `insufficient_scope`
+  (401), `expired_token` (401), `ERROR_METHOD_NOT_FOUND`.
+- Automatic renewal on a genuinely expired token: one renewal, the request
+  replayed successfully, the next call requiring no further renewal.
+- Refresh token rotation: the second renewal goes through with the new token.
+- `expires`, `expires_in`, `user_id`, `client_endpoint` in the authorization
+  server's response.
+- `VerifyApplicationToken` on a real `application_token`.
+- Parsing the application page's data (after the fix above).
+- Parsing the ONAPPINSTALL event: the event was received from the portal at a
+  public address and parsed in full — the form encoding, the `auth[...]`
+  nesting, both tokens, `application_token`, `client_endpoint`. The `expires_in`
+  arriving as a string was confirmed.

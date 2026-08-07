@@ -1,40 +1,45 @@
-# Безопасность
+[Русский](SECURITY.ru.md)
 
-## Как сообщить об уязвимости
+# Security
 
-**Не открывайте публичный issue.** Воспользуйтесь приватным каналом GitHub:
-вкладка [**Security → Report a vulnerability**](https://github.com/bitrix24/b24gosdk/security/advisories/new).
-Переписка там видна только вам и мейнтейнерам, пока не выпущено исправление.
+## Reporting a vulnerability
 
-Опишите, что удалось сделать и как это воспроизвести. Версия SDK, версия Go и
-минимальный пример помогают больше всего.
+**Do not open a public issue.** Use GitHub's private channel: the
+[**Security → Report a vulnerability**](https://github.com/bitrix24/b24gosdk/security/advisories/new)
+tab. The conversation there is visible only to you and the maintainers until a
+fix is released.
 
-<!-- Если у Битрикс24 есть официальный адрес для сообщений об уязвимостях,
-     добавьте его сюда как альтернативу GitHub Security Advisories. -->
+Describe what you managed to do and how to reproduce it. The SDK version, the Go
+version and a minimal example help most.
 
-## Что поддерживается
+<!-- If Bitrix24 has an official address for vulnerability reports, add it here
+     as an alternative to GitHub Security Advisories. -->
 
-Исправления выходят для последней минорной версии. Пока номер версии
-начинается с `0.`, публичный API может меняться между минорными версиями.
+## What is supported
 
-## Что в этом SDK считается уязвимостью
+Fixes are released for the latest minor version. While the version number starts
+with `0.`, the public API may change between minor versions.
 
-Отдельно стоит сообщать о таком:
+## What counts as a vulnerability in this SDK
 
-- **Утечка секрета в вывод.** Путь вебхука и OAuth-токен — это полный доступ к
-  порталу. SDK намеренно вырезает URL из текста своих ошибок; если секрет всё же
-  оказался в сообщении об ошибке, в логе или в панике — это уязвимость.
-- **Подделка входящих данных приложения.** `ParseOnAppInstallRequest`,
-  `ParseAppRequest` и `AppAuth.VerifyApplicationToken` разбирают то, что приходит
-  снаружи. Способ подсунуть чужой `DOMAIN`, обойти проверку `application_token`
-  или заставить SDK обратиться к произвольному хосту — это уязвимость.
-- **Утечка `client_secret`** за пределы пакета `oauth`.
-- Любой способ заставить SDK отправить данные одного портала на другой.
+These are worth reporting separately:
 
-## Что уязвимостью не является
+- **A secret leaking into output.** A webhook path and an OAuth token are full
+  access to a portal. The SDK deliberately strips the URL out of its own error
+  text; if a secret still ended up in an error message, in a log or in a panic,
+  that is a vulnerability.
+- **Forging an application's inbound data.** `ParseOnAppInstallRequest`,
+  `ParseAppRequest` and `AppAuth.VerifyApplicationToken` parse what arrives from
+  outside. A way to slip in someone else's `DOMAIN`, to bypass the
+  `application_token` check or to make the SDK talk to an arbitrary host is a
+  vulnerability.
+- **A `client_secret` escaping** the `oauth` package.
+- Any way to make the SDK send one portal's data to another.
 
-- Ошибки прав доступа самого портала (`ACCESS_DENIED` и подобные) — это ответ
-  Битрикс24, а не поведение SDK.
-- Секрет, который выводит в лог ваш собственный код, получив его из окружения.
-- Отсутствие обёрток на конкретные методы REST: вызов универсален по замыслу,
-  имя метода — обычная строка.
+## What is not a vulnerability
+
+- The portal's own permission errors (`ACCESS_DENIED` and the like) — that is
+  Bitrix24 answering, not the SDK behaving.
+- A secret your own code writes to a log after reading it from the environment.
+- The absence of wrappers for specific REST methods: the call is universal by
+  design, and a method name is an ordinary string.
