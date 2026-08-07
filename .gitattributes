@@ -1,7 +1,7 @@
-# Переводы строк нормализуются на уровне репозитория, иначе результат зависит от
-# локального core.autocrlf разработчика: при autocrlf=true рабочая копия
-# получает CRLF, и `gofmt -l .` — та самая проверка, которую гоняет CI —
-# локально ругается на все файлы сразу.
+# Line endings are normalized at the repository level, otherwise the result
+# depends on the developer's local core.autocrlf: at autocrlf=true the working
+# copy gets CRLF, and `gofmt -l .` — the very check CI runs — complains locally
+# about every file at once.
 * text=auto eol=lf
 
 *.go   text eol=lf
