@@ -181,6 +181,43 @@ func ExampleCore_CallBatchChunked() {
 	}
 }
 
+// Create n things and get n ids back — the batch a real integration writes.
+//
+// The ids line up with the commands positionally, and a command that produced
+// none leaves a zero rather than shortening the slice: dropping the gaps would
+// slide every later id onto the wrong entity, which is not an error anywhere.
+func ExampleBatchResult_IDs() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	titles := []string{"Deal A", "Deal B", "Deal C"}
+	b := b24.NewBatch()
+	for _, title := range titles {
+		if _, err := b.Add("crm.deal.add", b24.Params{
+			"fields": b24.Params{"TITLE": title},
+		}); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	res, err := client.Core().CallBatchChunked(context.Background(), b)
+	if err != nil && res == nil {
+		log.Fatal(err) // the call itself failed; nothing committed
+	}
+
+	ids, idErr := res.IDs()
+	if idErr != nil {
+		// Some commands produced no id. The rest did, and they already exist on
+		// the portal — do not throw them away with the error.
+		fmt.Println("incomplete:", idErr)
+	}
+	for i, id := range ids {
+		if id.IsZero() {
+			continue
+		}
+		fmt.Println(titles[i], "->", id)
+	}
+}
+
 // Phones and emails: which keys a row carries decides what the server does, and
 // rows you do not mention are left alone.
 func ExampleMultifieldAdd() {
@@ -414,6 +451,38 @@ func ExampleWithDescending() {
 	if err := p.Err(); err != nil { // ALWAYS: Next is false at the end AND on error
 		log.Fatal(err)
 	}
+}
+
+// The first n rows, without paying for a page nobody reads.
+//
+// Breaking out of the inner range over Rows does not stop the walk: the outer
+// condition is evaluated again after the break, and that condition is a call to
+// the portal. Take stops where it was asked to.
+func ExamplePager_Take() {
+	client := b24.NewClient(os.Getenv("B24_WEBHOOK_URL"))
+
+	p, err := client.Core().Scan("crm.deal.list", b24.Params{
+		"select": []any{"ID", "TITLE"},
+	}, b24.WithDescending()) // newest first
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	rows, err := p.Take(context.Background(), 45)
+	if err != nil { // fewer than 45 rows come back with it, not instead of it
+		log.Fatal(err)
+	}
+	for _, row := range rows {
+		var deal struct {
+			ID    b24.ID `json:"ID"`
+			Title string `json:"TITLE"`
+		}
+		if err := json.Unmarshal(row, &deal); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(deal.ID, deal.Title)
+	}
+	fmt.Println(p.Count(), "rows taken") // 45, not the 50 that were fetched
 }
 
 func storeTokens(access, refresh string)           {}

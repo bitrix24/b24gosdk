@@ -216,8 +216,24 @@ type callConfig struct {
 //	res, err := client.Core().Call(ctx, "crm.deal.get",
 //		map[string]any{"id": 42}, b24gosdk.WithIdempotent())
 //
-// Pages and Scan already walk idempotently: a list walk is a read, and without
-// it a single dropped connection at page 40 would abandon a 200-page scan.
+// # Why a walk is idempotent and the same method through Call is not
+//
+// Pages and Scan mark every page idempotent themselves — without it one dropped
+// connection at page 40 abandons a 200-page scan the caller cannot resume — while
+// Call(ctx, "crm.deal.list", …) does not, even though it is the very same method.
+// The asymmetry is deliberate, and it is not about the name.
+//
+// A walk knows what it is doing by CONSTRUCTION. A Pager only ever re-issues the
+// method it was built with, moving a cursor; there is no arrangement of options
+// under which it writes anything. Call knows nothing: the method is a string it
+// forwards, and "crm.deal.list" is not a fact about the call, it is text.
+//
+// Reading intent out of that text is the one thing this SDK will not do. A rule
+// like "*.list is a read" would be a guess about every method family Bitrix24
+// has shipped and every one it ships next, applied silently, on the side that
+// creates duplicates when it is wrong. The universal caller is universal
+// precisely because it does not interpret the name — so the caller, who knows
+// which method they typed, says it.
 func WithIdempotent() CallOption {
 	return func(c *callConfig) { c.idempotent = true }
 }

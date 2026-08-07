@@ -45,10 +45,20 @@ likely to get wrong.
 5. **Use `Pages`/`Scan` instead of hand-rolling the `next` loop.** Hand-rolling
    invites three bugs the SDK already handles: `next:0` is a legitimate first
    offset (only its ABSENCE ends a list), a method that ignores the cursor loops
-   forever, and an error inside the loop is easy to swallow.
+   forever, and an error inside the loop is easy to swallow. For "the first n
+   rows" use `Take` — a `break` in the inner loop does NOT stop a walk; see
+   "Walking a list" below.
 
-6. **Use batch for many calls.** 50 calls in one request cost ONE rate-limit
-   token instead of fifty.
+6. **Use batch for many calls — but it saves the FREQUENCY limit, not the
+   work.** 50 calls in one request cost ONE token of the frequency limit instead
+   of fifty. The portal still runs all 50 commands and still charges their
+   execution time to the RESOURCE-INTENSITY limit (`operating`); that counter is
+   per method and a batch is charged on its own, so `crm.deal.add`'s counter
+   looks untouched while the cost is there all the same.
+
+   And a batch takes as long as the sum of its commands, inside ONE HTTP
+   request: 50 `crm.deal.add` measured at 28-32 s on a live portal. See the
+   timeout trap below — it is the one that costs data.
 
 7. **A webhook URL's path is a secret**, as is an OAuth token. Read the webhook
    from the environment (`B24_WEBHOOK_URL`); never build one into a log line.
@@ -96,6 +106,9 @@ Walking a list:
     }
     return p.Err()   // ALWAYS: Next returns false both at the end AND on error
 
+    // The first n rows: Take, NOT a break inside the inner loop (see below).
+    rows, err := p.Take(ctx, 45)
+
     // For a big export use Scan — it pages by id, so a deep page costs the same
     // as the first one:
     p, err = client.Core().Scan("crm.deal.list", nil)
@@ -106,6 +119,16 @@ Walking a list:
     p, err = client.Core().Scan("crm.deal.list", nil,
         b24.WithDescending(),
         b24.WithCallOptions(b24.WithTimeout(30*time.Second)))
+
+A `break` inside the range over `Rows()` does NOT stop a walk: it leaves the
+OUTER condition to be evaluated again, and that condition is a call to the
+portal. So the rows come back right and a rate-limit token is spent on a page
+nobody reads — and since nothing stopped the loop, on a long list it keeps going
+to the end. `Take` stops where you asked, keeps the rows it fetched but did not
+hand over (a following `Take`/`Next` gets them with NO request), and returns
+short only at the end of the list or on error — with the rows it did read,
+alongside the error. `Count()` counts rows HANDED OVER, so it is 45 after
+`Take(ctx, 45)`; it cannot see a `break` in your own loop.
 
 Do NOT reverse a Scan by writing `order` yourself. A descending scan has TWO
 halves — order DESC AND filter `<id` — and flipping only the order asks for rows
@@ -140,6 +163,15 @@ Batch, many INDEPENDENT commands (this is the one that chunks):
         b.Add("crm.contact.add", map[string]any{"fields": c})
     }
     res, err := client.Core().CallBatchChunked(ctx, b)   // splits at 50 for you
+    ids, idErr := res.IDs()   // ids[i] belongs to the i-th command ADDED
+
+`IDs` always returns one entry per command, so the alignment with whatever you
+built the batch from holds. A command that produced no id leaves a ZERO there
+(`ids[i].IsZero()`) instead of shortening the slice, and `idErr` names it —
+dropping the gaps would slide every later id onto the wrong entity, which is not
+an error anywhere. It decodes a result that IS the id (`crm.deal.add`); a wrapped
+one (`crm.item.add` → `{"item":{"id":…}}`) or a `true` from an update is reported
+as a gap, not turned into a plausible 0.
 
 Phones and emails (`crm_multifield`):
 
@@ -229,6 +261,16 @@ is the only part that says WHAT was wrong.
 **A chained batch MUST set `Halt`.** If a producer command fails, its `$result`
 is NOT an error — the server substitutes the unresolved text as a LITERAL value
 and the consumer runs with a corrupted parameter.
+
+**A timeout shorter than the batch destroys the batch's result, not the batch.**
+50 `crm.deal.add` run 28-32 s inside one HTTP request; an
+`http.Client{Timeout: 30*time.Second}` therefore cuts the connection AFTER the
+portal has created part of the deals. That is an ambiguous failure — the SDK
+does NOT replay it, because replaying would create them twice — and the ids of
+everything that WAS created are lost with the response. Bound a batch of writes
+by what it will really take: the `ctx` given to `CallBatch`, and a client
+timeout above the expected total. The SDK's default HTTP client has no timeout,
+so this bites only code that sets one.
 
 **A batch error is PARTIAL.** The server answers HTTP 200 and puts per-command
 failures in `result_error`, so `err != nil` does not mean nothing ran. The
@@ -320,9 +362,18 @@ SDK-level sentinels (not portal codes): `ErrCursorStalled`, `ErrNoRows`,
   values. Do NOT pass it for `*.add`, nor for an update whose new value is
   derived from the old one.
 
-`Pages`/`Scan` already walk idempotently — a list walk is a read. A batch is
-never replayed on an ambiguous failure: it may hold writes that already
-committed. `expired_token` triggers one refresh and a replay when
+**`Pages`/`Scan` mark their pages idempotent; `Call(ctx, "crm.deal.list", …)`
+does not — the same method, and the asymmetry is deliberate.** A walk is a read
+by CONSTRUCTION: a `Pager` only ever re-issues the method it was built with,
+moving a cursor, and no option makes it write. `Call` has only the string you
+passed, and reading intent out of that string is the one thing this SDK will not
+do — "`*.list` is a read" is a guess about every method family Bitrix24 has
+shipped and every one it ships next, applied silently, on the side that creates
+duplicates when it is wrong. So on YOUR list calls, pass `WithIdempotent()`
+yourself.
+
+A batch is never replayed on an ambiguous failure: it may hold writes that
+already committed. `expired_token` triggers one refresh and a replay when
 `WithTokenRefresher` is set.
 
 ## Files
