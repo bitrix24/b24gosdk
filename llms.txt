@@ -283,9 +283,18 @@ SDK-level sentinels (not portal codes): `ErrCursorStalled`, `ErrNoRows`,
   values. Do NOT pass it for `*.add`, nor for an update whose new value is
   derived from the old one.
 
-`Pages`/`Scan` already walk idempotently — a list walk is a read. A batch is
-never replayed on an ambiguous failure: it may hold writes that already
-committed. `expired_token` triggers one refresh and a replay when
+**`Pages`/`Scan` mark their pages idempotent; `Call(ctx, "crm.deal.list", …)`
+does not — the same method, and the asymmetry is deliberate.** A walk is a read
+by CONSTRUCTION: a `Pager` only ever re-issues the method it was built with,
+moving a cursor, and no option makes it write. `Call` has only the string you
+passed, and reading intent out of that string is the one thing this SDK will not
+do — "`*.list` is a read" is a guess about every method family Bitrix24 has
+shipped and every one it ships next, applied silently, on the side that creates
+duplicates when it is wrong. So on YOUR list calls, pass `WithIdempotent()`
+yourself.
+
+A batch is never replayed on an ambiguous failure: it may hold writes that
+already committed. `expired_token` triggers one refresh and a replay when
 `WithTokenRefresher` is set.
 
 ## Files
