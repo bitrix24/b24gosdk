@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/bitrix24/b24gosdk/internal/phpq"
+	"github.com/bitrix24/b24gosdk/internal/rest"
 )
 
 // MaxBatchCommands is the number of commands the server executes in one batch.
@@ -30,6 +31,29 @@ var ErrBatchLengthExceeded = errors.New("b24gosdk: batch is longer than the serv
 // ErrBadRef is returned by Ref for an id or path segment the server cannot read
 // back. Every Ref error wraps it.
 var ErrBadRef = errors.New("b24gosdk: bad $result reference")
+
+// ErrV3BatchUnsupported is returned by CallBatch and CallBatchChunked when the
+// client addresses REST 3.0.
+//
+// REST 3.0 has a batch method, but not this batch: it takes each command as
+// {"method": …, "query": {…}} at the top level of the body, answers with a plain
+// ARRAY in submission order — the command ids are discarded — and aborts the
+// whole request on the first failing command instead of reporting per-command
+// errors in result_error. So Batch, Ref, Halt and BatchResult, which are the
+// v1 protocol, have nothing to map onto, and the "partial failure" that
+// BatchError exists for does not occur.
+//
+// The refusal replaces the portal's own answer to a v1 batch body, which is
+// BITRIX_REST_V3_EXCEPTION_INVALIDSELECTEXCEPTION, "Не удается распознать
+// выражение select" — a message about `select`, for a request that has none.
+//
+// Until the SDK speaks the v3 format, send it through Core.Call:
+//
+//	res, err := client.Core().Call(ctx, "batch", b24gosdk.Params{
+//		"cnt": b24gosdk.Params{"method": "humanresources.employee.count", "query": b24gosdk.Params{}},
+//	})
+//	// res.Result is [{"total":19}] — an array, positional
+var ErrV3BatchUnsupported = errors.New("b24gosdk: Batch works with REST v1 only; REST 3.0 batch takes method/query commands and answers with a positional array — call it through Core.Call")
 
 // CmdID identifies one command inside a batch. It is the key the results come
 // back under and the name a $result placeholder refers to.
@@ -437,12 +461,17 @@ func (e *BatchError) sortedIDs() []CmdID {
 // so a batch of writes holds the connection for the sum of their durations —
 // half a minute for 50 crm.deal.add. Give ctx a deadline that fits, and see
 // Batch for what a timeout that fires costs.
+//
+// REST v1 only: on a v3 client it returns ErrV3BatchUnsupported.
 func (c *Core) CallBatch(ctx context.Context, b *Batch) (*BatchResult, error) {
 	if c == nil || c.client == nil {
 		return nil, fmt.Errorf("b24gosdk: core is nil")
 	}
 	if b == nil || len(b.cmds) == 0 {
 		return nil, errors.New("b24gosdk: batch: no commands; an empty batch spends a rate-limit token for nothing")
+	}
+	if rest.IsV3(c.BaseURL()) {
+		return nil, ErrV3BatchUnsupported
 	}
 	if len(b.cmds) > MaxBatchCommands {
 		return nil, fmt.Errorf("%w: %d commands, the server takes at most %d; use CallBatchChunked",

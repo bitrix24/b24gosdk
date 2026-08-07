@@ -337,6 +337,49 @@ func ExampleAPIError() {
 	}
 }
 
+// Calling REST 3.0. The base URL alone selects the version: /rest/api/ instead
+// of /rest/. Filters are arrays there and paging goes through the pagination
+// parameter rather than start/next — which is why Pages and Scan refuse a v3
+// client instead of walking one page and calling the list finished.
+func ExampleNewClient_restV3() {
+	// v1 would be https://portal.bitrix24.ru/rest/1/TOKEN/
+	client := b24.NewClient("https://portal.bitrix24.ru/rest/api/1/TOKEN/")
+
+	for page := 1; ; page++ {
+		res, err := client.Core().Call(context.Background(), "tasks.task.list", b24.Params{
+			"select":     []string{"id", "title"},
+			"filter":     [][]any{{"id", ">", 500}},
+			"pagination": b24.Params{"limit": 50, "page": page},
+		}, b24.WithIdempotent())
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		items, ok := b24.Unwrap(res.Result, "items")
+		if !ok || b24.IsEmpty(items) {
+			break // v3 sends no next: an empty page is the end of the list
+		}
+		fmt.Println(string(items))
+	}
+}
+
+// A REST 3.0 validation error. Its code and message are the same generic pair
+// for every rejected request, so the field names in Validation are the only
+// part that says what was actually wrong.
+func ExampleAPIError_validation() {
+	client := b24.NewClient("https://portal.bitrix24.ru/rest/api/1/TOKEN/")
+
+	_, err := client.Core().Call(context.Background(), "tasks.task.get", nil, b24.WithIdempotent())
+	if errors.Is(err, b24.ErrV3Validation) {
+		var apiErr *b24.APIError
+		if errors.As(err, &apiErr) {
+			for _, v := range apiErr.Validation {
+				fmt.Printf("field %s: %s\n", v.Field, v.Message)
+			}
+		}
+	}
+}
+
 // Asking what shape arrived before decoding it. ONE field answers with more
 // than one shape, and which one depends on the data: a single-value product
 // property is an object, a multiple one an array of the same objects.

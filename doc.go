@@ -86,6 +86,23 @@
 // of a batch of adds, one entry per command so the gaps left by the ones that
 // failed do not shift the rest.
 //
+// # REST 3.0
+//
+// Pass a base URL with the /rest/api/ segment and calls go to REST 3.0. Nothing
+// else is needed and there is no version option: the URL states the version
+// already, since without /api/ the portal runs the v1 method of that name.
+//
+//	client := b24gosdk.NewClient("https://portal.bitrix24.ru/rest/api/1/TOKEN/")
+//
+// The success envelope is the v1 one, so Call, Result, Unwrap and the rest are
+// unchanged; error codes arrive nested and are parsed into the same *APIError,
+// with Validation carrying the fields a request was rejected over.
+//
+// Pages, Scan, CallBatch and CallBatchChunked do NOT work on v3 and refuse with
+// ErrV3WalkUnsupported and ErrV3BatchUnsupported rather than half-work — v3
+// paginates on its own pagination parameter and has a different batch protocol.
+// Both sentinels name what to call instead.
+//
 // # Errors
 //
 // Errors reported by the API are returned as *APIError. Match a code with

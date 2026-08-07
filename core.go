@@ -18,12 +18,29 @@ import (
 // token, along with HTTP status 401.
 const expiredTokenCode = "expired_token"
 
+// ValidationError names one field a REST 3.0 request was rejected over.
+//
+// REST 3.0 answers a bad request with a single generic code and message —
+// BITRIX_REST_V3_EXCEPTION_VALIDATION_REQUESTVALIDATIONEXCEPTION, "Ошибка при
+// валидации объекта запроса" — and puts the only part a caller can act on, the
+// field, in a separate array. Without it the error says that something in the
+// request was wrong but not what.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
 // APIError represents an error returned by the Bitrix24 REST API.
 type APIError struct {
 	Code        string
 	Description string
 	HTTPStatus  int
 	RawBody     string
+
+	// Validation carries the per-field details of a REST 3.0 request
+	// validation error. Empty for every other error and for all of REST v1,
+	// which has no equivalent.
+	Validation []ValidationError
 }
 
 func (e *APIError) Error() string {
@@ -443,12 +460,16 @@ func wrapAPIError(err error) error {
 		return nil
 	}
 	if apiErr, ok := err.(*rest.APIError); ok {
-		return &APIError{
+		out := &APIError{
 			Code:        apiErr.Code,
 			Description: apiErr.Description,
 			HTTPStatus:  apiErr.HTTPStatus,
 			RawBody:     apiErr.RawBody,
 		}
+		for _, item := range apiErr.Validation {
+			out.Validation = append(out.Validation, ValidationError{Field: item.Field, Message: item.Message})
+		}
+		return out
 	}
 	return err
 }
