@@ -82,7 +82,9 @@
 // A batch failure is PARTIAL: the server answers HTTP 200 with per-command
 // errors, so BatchError carries the result alongside them and it must not be
 // discarded. Per-command next and total live in BatchResult.Next and .Total,
-// not inside each command's result.
+// not inside each command's result. BatchResult.IDs reads the identifiers out
+// of a batch of adds, one entry per command so the gaps left by the ones that
+// failed do not shift the rest.
 //
 // # Errors
 //

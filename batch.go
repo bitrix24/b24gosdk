@@ -290,6 +290,84 @@ func (r *BatchResult) Get(id CmdID) (json.RawMessage, error) {
 	return nil, fmt.Errorf("b24gosdk: batch: command %q did not run (halted earlier)", id)
 }
 
+// IDs decodes every command's result as an identifier, in submission order.
+//
+// # Why this exists
+//
+// "Create n things and get n ids back" is the batch a real integration writes,
+// and reading the ids out of it is the same loop every time: walk Order, call
+// Get, unmarshal into an ID, cope with the ones that failed. Written out at each
+// call site it is a dozen lines whose only interesting part is the coping, which
+// is exactly the part that gets skipped.
+//
+//	res, err := client.Core().CallBatchChunked(ctx, b)
+//	ids, idErr := res.IDs()   // ids[i] belongs to res.Order[i]
+//
+// # What a partial success returns
+//
+// A slice as long as Order, ALWAYS, positionally aligned with it — so ids[i] is
+// the id of the i-th command added, and the alignment with whatever the caller
+// built the batch from survives. A command that produced no identifier leaves a
+// ZERO there (ID.IsZero) rather than shortening the slice: dropping the gaps
+// would silently shift every id after the first failure onto the wrong entity.
+//
+// The error names every gap and wraps the underlying failures, so errors.Is and
+// errors.As reach the *APIError of a command that failed. It is returned
+// alongside the ids, never instead of them: the commands that succeeded have
+// already committed on the portal, and a caller that drops the slice has no way
+// to learn what exists.
+//
+// # It decodes the result AS the identifier
+//
+// That is what the classic add methods answer — crm.deal.add gives a bare id.
+// A method that wraps it (crm.item.add answers {"item":{"id":…}}) or answers
+// something else entirely (crm.deal.update answers true) is reported as a gap
+// with its raw result quoted, rather than turned into a plausible 0. For those,
+// read Get and Unwrap yourself.
+func (r *BatchResult) IDs() ([]ID, error) {
+	if r == nil {
+		return nil, errors.New("b24gosdk: batch: nil result")
+	}
+	out := make([]ID, len(r.Order))
+	var errs []error
+	for i, cmd := range r.Order {
+		raw, err := r.Get(cmd)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("b24gosdk: batch: %q (%s): %w", cmd, r.methods[cmd], err))
+			continue
+		}
+		var id ID
+		if err := json.Unmarshal(raw, &id); err != nil {
+			errs = append(errs, fmt.Errorf("b24gosdk: batch: %q (%s) answered %s, which is not an identifier; read it with Get",
+				cmd, r.methods[cmd], clip(raw)))
+			continue
+		}
+		// A command that succeeded and answered null or "" decodes to zero, which
+		// ID treats as an unset identifier — a normal Bitrix24 answer. Here it is
+		// not: nothing was identified, and letting the zero through would be the
+		// one gap in the slice with no error beside it.
+		if id.IsZero() {
+			errs = append(errs, fmt.Errorf("b24gosdk: batch: %q (%s) answered %s, which is no identifier at all",
+				cmd, r.methods[cmd], clip(raw)))
+			continue
+		}
+		out[i] = id
+	}
+	return out, errors.Join(errs...)
+}
+
+// clip shortens a result for an error message. A command that answered the wrong
+// SHAPE may have answered a whole entity, and an error line is not the place to
+// print one.
+func clip(raw json.RawMessage) string {
+	const limit = 60
+	s := strings.TrimSpace(string(raw))
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "…"
+}
+
 // Executed reports whether the command ran, whatever the outcome.
 func (r *BatchResult) Executed(id CmdID) bool {
 	if r == nil {
