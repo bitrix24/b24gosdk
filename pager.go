@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/bitrix24/b24gosdk/internal/rest"
 )
 
 // DefaultPageSize is how many rows a list method returns per page. It is fixed
@@ -24,6 +26,23 @@ var ErrCursorStalled = errors.New("b24gosdk: the cursor did not move")
 
 // ErrNoRows is returned when a page carries no row array where one was expected.
 var ErrNoRows = errors.New("b24gosdk: no row array in result")
+
+// ErrV3WalkUnsupported is returned by Pages and Scan when the client addresses
+// REST 3.0. Page through v3 with Core.Call and its pagination parameter.
+//
+// # Why a refusal rather than a best effort
+//
+// Because the best effort loses data quietly. Both walks are built on the v1
+// cursor protocol — send `start`, read back `next`, stop once `next` is gone —
+// and v3 implements none of it: it paginates on pagination{page,limit,offset},
+// ignores `start`, and answers with neither `next` nor `total`. Measured on a
+// live portal: Pages over tasks.task.list on a v3 URL read the first page, found
+// no `next`, and reported a FINISHED walk, Err() == nil, after 2 rows out of the
+// 423 the portal held. A partial export that looks complete is the one failure a
+// walk must never have. Scan happens to fail loudly instead — it sends a v1
+// filter that v3 rejects — but a walk whose safety depends on which method it
+// was pointed at is not a guarantee.
+var ErrV3WalkUnsupported = errors.New("b24gosdk: Pages and Scan work with REST v1 only; REST 3.0 paginates with the pagination parameter and returns no next cursor")
 
 // Pager walks a list method page by page.
 //
@@ -178,6 +197,8 @@ func WithCallOptions(opts ...CallOption) PageOption {
 // This is the right walk for a few pages. For tens of thousands of rows use Scan:
 // offset paging makes the server count past every skipped row, so the last pages
 // of a large list get slower and slower.
+//
+// REST v1 only: on a v3 client it returns ErrV3WalkUnsupported.
 func (c *Core) Pages(method string, params any, opts ...PageOption) (*Pager, error) {
 	return c.newPager(method, params, modeOffset, opts)
 }
@@ -191,6 +212,8 @@ func (c *Core) Pages(method string, params any, opts ...PageOption) (*Pager, err
 //
 // It requires a method that sorts and filters by an id field. Where the id is
 // not spelled "ID" both ways, pass WithIDField.
+//
+// REST v1 only: on a v3 client it returns ErrV3WalkUnsupported.
 func (c *Core) Scan(method string, params any, opts ...PageOption) (*Pager, error) {
 	return c.newPager(method, params, modeScan, opts)
 }
@@ -201,6 +224,9 @@ func (c *Core) newPager(method string, params any, mode pageMode, opts []PageOpt
 	}
 	if strings.TrimSpace(method) == "" {
 		return nil, errors.New("b24gosdk: empty method name")
+	}
+	if rest.IsV3(c.BaseURL()) {
+		return nil, fmt.Errorf("b24gosdk: %s: %w", method, ErrV3WalkUnsupported)
 	}
 	m, err := paramsAsMap(params)
 	if err != nil {

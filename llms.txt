@@ -170,6 +170,60 @@ Inbound install event and the application page:
     req, err := b24.ParseAppRequest(r)           // POST data of the app page
     client, err := b24.NewClientFromAppRequest(req)
 
+## REST 3.0
+
+To call REST 3.0, pass a v3 base URL — `/rest/api/` in place of `/rest/`. There
+is NO version option, and none is coming: the URL already states the version,
+because without `/api/` the portal runs the v1 method of that name.
+
+    client := b24.NewClient("https://portal.bitrix24.ru/rest/api/1/TOKEN/")
+    res, err := client.Core().Call(ctx, "tasks.task.list", b24.Params{
+        "select":     []string{"id", "title"},
+        "filter":     [][]any{{"id", ">", 500}},   // v3 filters are ARRAYS, not a map
+        "pagination": b24.Params{"limit": 20, "page": 1},
+    })
+
+Verified against a live portal:
+
+- `Call`, `CallJSON`: work. The SUCCESS envelope is identical to v1, so
+  `Result`, `Kind`, `Unwrap`, `IsEmpty`, `ID` need no change.
+- Error codes: work. v3 nests them (`{"error":{"code":…,"message":…}}`); the SDK
+  parses both shapes, so `errors.Is` and `CodeOf` keep working.
+- Retries, `WithIdempotent`, `WithTimeout`: unchanged.
+- `Pages` / `Scan`: DO NOT WORK, and refuse with `ErrV3WalkUnsupported`. v3 has
+  no cursor — it ignores `start` and returns no `next`/`total`. Page with
+  `pagination` {`page`, `limit`, `offset`} through `Call` yourself, and stop when
+  a page comes back empty.
+- `Batch` / `CallBatch`: DO NOT WORK, and refuse with `ErrV3BatchUnsupported`.
+  v3's batch is a different protocol — commands at the top level of the body as
+  `{"method": …, "query": {…}}`, reply a POSITIONAL ARRAY with the command ids
+  discarded, and the first failure aborts everything. Call it directly:
+
+      res, err := client.Core().Call(ctx, "batch", b24.Params{
+          "a": b24.Params{"method": "humanresources.employee.count", "query": b24.Params{}},
+      })   // res.Result = [{"total":19}]
+
+- `documentation` (the OpenAPI list of v3 methods): do NOT fetch it through the
+  SDK. It answers with the document itself, with no `{"result": …}` envelope, so
+  `Call` returns `Result == nil` AND no error. Use a plain `http.Get`.
+- OAuth on v3 and `CallMultipart` on v3: untested. Do not claim they work.
+
+v3 error codes are their own strings, not the v1 ones. One is folded so that
+existing code keeps matching — `errors.Is(err, b24.ErrMethodNotFound)` is true
+for `BITRIX_REST_V3_EXCEPTION_METHODNOTFOUNDEXCEPTION`. The rest are not folded
+on purpose: v3 answers a WRONG WEBHOOK TOKEN with
+`…_ACCESSDENIEDEXCEPTION`, where v1 answers `INVALID_CREDENTIALS`, so folding it
+onto `ACCESS_DENIED` would fire the "rights are wrong, credentials are fine"
+branch on a dead token. Use `ErrV3Validation`, `ErrV3EntityNotFound`,
+`ErrV3AccessDenied`, the `CodeV3*` constants, or `b24.Code("…")` for anything
+else. Do NOT derive a code from the `BITRIX_REST_V3_EXCEPTION_` prefix: it is not
+universal (`crm.deal.timeline.activity.email.list` answers
+`CRM_EMAIL_INVALID_REQUEST` in the same envelope).
+
+`apiErr.Validation` carries the fields a v3 request was rejected over. The code
+and message of a validation error are the same generic pair every time, so this
+is the only part that says WHAT was wrong.
+
 ## Traps that cost data, not just an error
 
 **A chained batch MUST set `Halt`.** If a producer command fails, its `$result`
@@ -246,7 +300,8 @@ constants name the same codes; `b24.Code(...)` covers everything else, because
 the portal ships new codes without warning.
 
 SDK-level sentinels (not portal codes): `ErrCursorStalled`, `ErrNoRows`,
-`ErrBatchLengthExceeded`, `ErrBadRef`.
+`ErrBatchLengthExceeded`, `ErrBadRef`, `ErrV3WalkUnsupported`,
+`ErrV3BatchUnsupported`.
 
 **Retry is decided by "did the request execute?", not by "was it transient?"**
 
