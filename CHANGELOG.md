@@ -18,18 +18,39 @@ version numbering follows [semver](https://semver.org/).
   host received the token, and with `WithTokenRefresher` every renewed one, and
   its answers (`user.admin = true`) came back as the portal's.
 
-  `VerifyAppRequest(ctx, req, clientID)` sends `AUTH_ID` to `app.info` at the
-  fixed address of the authorization server, `oauth.bitrix24.tech`, and accepts
+  `VerifyAppRequest(ctx, req, clientID)` sends `AUTH_ID` to `app.info` on the
+  Bitrix24 authorization server, never to the host of the request, and accepts
   the request only if the token was issued to `clientID` on the portal with the
   request's `member_id` and `DOMAIN`. A mismatch wraps the new
   `ErrAppRequestNotVerified`; a token the server rejects comes back as
   `*APIError`. It returns `AppInfo` with what the server reported.
 
+  The authorization server depends on the region of the portal's license:
+  `oauth.bitrix24.tech` or `oauth.bitrix.info`. `SERVER_ENDPOINT` of the
+  request may pick one of these two and nothing else; any other value, an
+  unknown host, another scheme or port included, falls back to
+  `oauth.bitrix24.tech`. The rest of the address is fixed.
+
+- **`VerifyAppAuth` — the same check for `ONAPPINSTALL`.** The install
+  handler is public too, and at the first install there is no saved
+  `application_token` to compare with, so `VerifyApplicationToken` cannot help.
+  The documented handler stored `client_endpoint` and `member_id` straight from
+  the event: a forged one planted the sender's address for the portal with that
+  `member_id`, and every background client built from it later sent the tokens
+  there. `VerifyAppAuth(ctx, &evt.Auth, clientID)` checks `access_token` with
+  `app.info` the same way and also requires `client_endpoint` (and `domain`,
+  when present) to be those of the portal the server reports. Store
+  `AppInfo.ClientEndpoint` after it.
+
   The README in both languages, `llms.txt`, the package overview and the
-  example now call it before `NewClientFromAppRequest`, and the godoc of
-  `ParseAppRequest`, `ClientEndpoint` and `NewClientFromAppRequest` says that
-  parsing does not authenticate. Existing signatures are unchanged: code that
-  does not call `VerifyAppRequest` is still exposed, so add the call.
+  examples now call the checks before using the data, and the godoc of
+  `ParseAppRequest`, `ParseOnAppInstallRequest`, `ClientEndpoint` and
+  `NewClientFromAppRequest` says that parsing does not authenticate. Existing
+  signatures are unchanged: code that does not call `VerifyAppRequest` and
+  `VerifyAppAuth` is still exposed, so add the calls. Installations stored
+  before the upgrade from unverified events may carry a forged
+  `client_endpoint`: compare it with `AppInfo.ClientEndpoint` the next time the
+  portal opens the application.
 
 ## [0.2.0] — 2026-08-06
 

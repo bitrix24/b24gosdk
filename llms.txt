@@ -197,13 +197,19 @@ Inbound install event and the application page:
     ev, err := b24.ParseOnAppInstallRequest(r)   // form-encoded, not JSON
     // ev.Auth carries AccessToken, RefreshToken, ExpiresIn, Scope, MemberID,
     // ApplicationToken — persist them, this is the only time they arrive.
+    // But first verify: anyone can POST it, and at the first install there is
+    // no stored application_token to compare with.
+    info, err := b24.VerifyAppAuth(ctx, &ev.Auth, clientID) // store info.ClientEndpoint
     ok := ev.Auth.VerifyApplicationToken(stored) // constant-time; verify before acting
 
     req, err := b24.ParseAppRequest(r)           // POST data of the app page
     // ParseAppRequest does NOT authenticate: anyone can POST to the page, and
     // DOMAIN / member_id are what the sender wrote. Verify before trusting:
-    info, err := b24.VerifyAppRequest(ctx, req, clientID) // asks oauth.bitrix24.tech
-    // err wraps b24.ErrAppRequestNotVerified on client_id/member_id/DOMAIN mismatch
+    info, err := b24.VerifyAppRequest(ctx, req, clientID)
+    // Both verifiers ask oauth.bitrix24.tech or oauth.bitrix.info (picked by
+    // SERVER_ENDPOINT among these two only), never the host in the request.
+    // err wraps b24.ErrAppRequestNotVerified on client_id/member_id/DOMAIN
+    // (or client_endpoint) mismatch
     client, err := b24.NewClientFromAppRequest(req)
 
 ## REST 3.0
