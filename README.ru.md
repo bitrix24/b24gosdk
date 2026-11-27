@@ -534,25 +534,10 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	info, err := b24gosdk.VerifyAppAuth(r.Context(), &evt.Auth, clientID)
-	if err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	// Сохранить для дальнейшей работы: access_token, refresh_token, member_id,
-	// application_token и info.ClientEndpoint.
+	// Сохранить для дальнейшей работы: access_token, refresh_token,
+	// client_endpoint, member_id и application_token.
 }
 ```
-
-**Разбор события установки тоже не проверяет подлинность.** Обработчик
-публичный, а при первой установке сохранённого `application_token` для сравнения
-ещё нет (после обновления он меняется). Поддельное `ONAPPINSTALL` сохранилось бы
-как установка портала с его `member_id`, с `client_endpoint`, который выбрал
-отправитель, — и каждый фоновый клиент, собранный из этого адреса, отправлял бы
-туда токены. `VerifyAppAuth` спрашивает об `access_token` сервер авторизации и
-принимает событие, только если токен выдан вашему приложению на портале с тем же
-`member_id`, а `client_endpoint` и `domain` принадлежат этому порталу; иначе
-ошибка оборачивает `ErrAppRequestNotVerified`.
 
 Для удаления — `ParseOnAppUninstallRequest`. Если payload уже сохранён как JSON,
 есть `ParseOnAppInstall` / `ParseOnAppUninstall`.
@@ -590,17 +575,11 @@ client, err := b24gosdk.NewClientFromAppRequest(req)
 который выбрал отправитель, передаст ему токен (и каждый токен, обновлённый через
 `WithTokenRefresher`) и вернёт ответы этого хоста — в том числе
 `user.admin = true` — как ответы портала. `VerifyAppRequest` спрашивает о
-`AUTH_ID` сервер авторизации и принимает запрос,
+`AUTH_ID` сервер авторизации по его фиксированному адресу и принимает запрос,
 только если токен выдан вашему приложению (`clientID`) на портале с теми же
 `member_id` и `DOMAIN`, что в запросе; иначе ошибка оборачивает
 `ErrAppRequestNotVerified`. Для фоновой работы собирайте клиент из
-`client_endpoint`, сохранённого при проверенной установке, а не из запроса.
-
-Обе проверки идут на фиксированный сервер авторизации Битрикс24, а не на адрес
-из запроса. Какой сервер обслуживает портал, зависит от региона лицензии,
-поэтому `SERVER_ENDPOINT` (`auth[server_endpoint]` в событии) может выбрать
-только между `oauth.bitrix24.tech` и `oauth.bitrix.info`; любое другое значение
-заменяется на `oauth.bitrix24.tech`.
+`client_endpoint`, сохранённого при установке, а не из запроса.
 
 `req.AuthID` — access-токен, `req.RefreshID` — refresh-токен; чтобы работать с REST
 дольше часа, сохраните оба.

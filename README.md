@@ -545,26 +545,10 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	info, err := b24gosdk.VerifyAppAuth(r.Context(), &evt.Auth, clientID)
-	if err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	// Persist for the work ahead: access_token, refresh_token, member_id,
-	// application_token and info.ClientEndpoint.
+	// Persist for the work ahead: access_token, refresh_token,
+	// client_endpoint, member_id and application_token.
 }
 ```
-
-**Parsing does not authenticate the install event either.** The handler is
-public, and at the first install there is no saved `application_token` to
-compare with (after an update it changes). A forged `ONAPPINSTALL` would be
-stored as the installation of the portal with its `member_id`, with a
-`client_endpoint` the sender chose — and every background client built from
-that stored address would send the tokens there. `VerifyAppAuth` asks the
-authorization server about `access_token` and accepts the event only if the
-token was issued to your application on the portal with the event's
-`member_id`, and `client_endpoint` and `domain` are that portal's; otherwise
-the error wraps `ErrAppRequestNotVerified`.
 
 For uninstall, `ParseOnAppUninstallRequest`. If the payload is already stored as
 JSON, there are `ParseOnAppInstall` / `ParseOnAppUninstall`.
@@ -602,17 +586,12 @@ user's browser, so anyone can send it, with any `DOMAIN` and `member_id`. Built
 straight from such a request, the client would call a host the sender chose,
 send it the token (and every token renewed by `WithTokenRefresher`) and return
 that host's answers — `user.admin = true` included — as the portal's.
-`VerifyAppRequest` asks the authorization server about `AUTH_ID` and accepts the request only if the token was issued to your
+`VerifyAppRequest` asks the authorization server about `AUTH_ID` at its fixed
+address and accepts the request only if the token was issued to your
 application (`clientID`) on the portal with the request's `member_id` and
 `DOMAIN`; otherwise the error wraps `ErrAppRequestNotVerified`. For background
-work, build the client from the `client_endpoint` stored at a verified
-installation rather than from a request.
-
-Both checks go to a fixed Bitrix24 authorization server, never to the address
-in the request. Which server serves a portal depends on the region of its
-license, so `SERVER_ENDPOINT` (`auth[server_endpoint]` in an event) may choose
-between `oauth.bitrix24.tech` and `oauth.bitrix.info` and nothing else; any
-other value falls back to `oauth.bitrix24.tech`.
+work, build the client from the `client_endpoint` stored at installation rather
+than from a request.
 
 `req.AuthID` is the access token, `req.RefreshID` the refresh token; to keep
 working with REST for longer than an hour, save both.

@@ -272,15 +272,6 @@ func ExampleParseOnAppInstallRequest() {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		// At the first install there is no application_token to compare with,
-		// and anyone can send this POST: check its token with the authorization
-		// server before storing anything for its member_id.
-		info, err := b24.VerifyAppAuth(r.Context(), &ev.Auth, os.Getenv("B24_CLIENT_ID"))
-		if err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		_ = info.ClientEndpoint // the portal address for background work, from the server
 		storeTokens(ev.Auth.AccessToken, ev.Auth.RefreshToken)
 		storeApplicationToken(ev.Auth.MemberID, ev.Auth.ApplicationToken)
 	})

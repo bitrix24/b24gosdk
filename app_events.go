@@ -153,11 +153,8 @@ func ParseOnAppUninstallForm(values url.Values) (*OnAppUninstallEvent, error) {
 // request, choosing form or JSON parsing by Content-Type.
 //
 // The request body is limited to 1 MiB. Parsing does not authenticate the
-// request: anyone can send it, with any member_id and client_endpoint. Verify
-// AppAuth.ApplicationToken against the saved value with
-// AppAuth.VerifyApplicationToken, and when there is no saved value yet — at the
-// first install — or it does not match, check the event with VerifyAppAuth
-// before storing anything from it.
+// request: verify AppAuth.ApplicationToken against the saved value with
+// AppAuth.VerifyApplicationToken.
 func ParseOnAppInstallRequest(r *http.Request) (*OnAppInstallEvent, error) {
 	if isJSONRequest(r) {
 		payload, err := readLimitedBody(r)
