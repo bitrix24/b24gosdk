@@ -19,6 +19,10 @@
 //	_, err = b24gosdk.VerifyAppRequest(ctx, req, clientID) // anyone can send that POST
 //	client, err := b24gosdk.NewClientFromAppRequest(req)
 //
+// Neither request authenticates itself: verify an application page request
+// with VerifyAppRequest and an install event with VerifyAppAuth before trusting
+// or storing anything from them.
+//
 // Pass WithTokenRefresher to have the SDK renew an expired token on its own;
 // oauth.Refresher implements renewal including the rotation of refresh tokens.
 //

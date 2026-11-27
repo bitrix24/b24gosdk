@@ -19,6 +19,8 @@ type authServerStub struct {
 	mu     sync.Mutex
 	status int
 	body   string
+	// byHost overrides status and body for a host.
+	byHost map[string]stubReply
 	hosts  []string
 	paths  []string
 	auths  []string
@@ -32,16 +34,24 @@ func (s *authServerStub) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.paths = append(s.paths, r.URL.Path)
 	s.auths = append(s.auths, form.Get("auth"))
 	s.mu.Unlock()
-	status := s.status
+	status, body := s.status, s.body
+	if reply, ok := s.byHost[r.URL.Host]; ok {
+		status, body = reply.status, reply.body
+	}
 	if status == 0 {
 		status = http.StatusOK
 	}
 	return &http.Response{
 		StatusCode: status,
 		Header:     http.Header{"Content-Type": {"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(s.body)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    r,
 	}, nil
+}
+
+type stubReply struct {
+	status int
+	body   string
 }
 
 func (s *authServerStub) client() *http.Client { return &http.Client{Transport: s} }
@@ -135,10 +145,11 @@ func TestVerifyAppRequestRejectsMismatch(t *testing.T) {
 			mutate:   func(v url.Values) { v.Set("member_id", "victim-member-id") },
 			reason:   "member_id",
 		},
-		"server reports no domain": {
+		"server reports neither domain nor endpoint": {
 			clientID: testClientID,
-			body:     strings.Replace(appInfoOK, `"domain":"portal.bitrix24.com",`, "", 1),
-			reason:   "DOMAIN",
+			body: strings.NewReplacer(`"domain":"portal.bitrix24.com",`, "",
+				`"client_endpoint":"https://portal.bitrix24.com/rest/",`, "").Replace(appInfoOK),
+			reason: "no domain",
 		},
 		"server reports no install": {
 			clientID: testClientID,
@@ -226,6 +237,182 @@ func TestScalarHelpers(t *testing.T) {
 	for raw, want := range map[string]bool{`true`: true, `"Y"`: true, `1`: true, `"1"`: true, `false`: false, `"N"`: false, `null`: false} {
 		if got := scalarBool([]byte(raw)); got != want {
 			t.Errorf("scalarBool(%s) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// app.info is documented without install.domain: the host of
+// install.client_endpoint stands in for it.
+func TestVerifyAppRequestDomainFromClientEndpoint(t *testing.T) {
+	stub := &authServerStub{body: strings.Replace(appInfoOK, `"domain":"portal.bitrix24.com",`, "", 1)}
+	info, err := VerifyAppRequest(context.Background(), parsedAppRequest(t, nil), testClientID, WithHTTPClient(stub.client()))
+	if err != nil {
+		t.Fatalf("VerifyAppRequest: %v", err)
+	}
+	if info.Domain != "portal.bitrix24.com" {
+		t.Fatalf("Domain = %q", info.Domain)
+	}
+
+	forged := parsedAppRequest(t, func(v url.Values) { v.Set("DOMAIN", "attacker.example") })
+	if _, err := VerifyAppRequest(context.Background(), forged, testClientID, WithHTTPClient(stub.client())); !errors.Is(err, ErrAppRequestNotVerified) {
+		t.Fatalf("forged DOMAIN: err = %v", err)
+	}
+}
+
+func TestVerifyAppRequestServerChoice(t *testing.T) {
+	cases := map[string]struct {
+		serverEndpoint string
+		want           string
+	}{
+		"no SERVER_ENDPOINT":       {"", "oauth.bitrix24.tech"},
+		"international":            {"https://oauth.bitrix.info/rest/", "oauth.bitrix.info"},
+		"russian":                  {"https://oauth.bitrix24.tech/rest/", "oauth.bitrix24.tech"},
+		"case and slash":           {"HTTPS://OAUTH.BITRIX.INFO/rest", "oauth.bitrix.info"},
+		"forged server is ignored": {"https://attacker.example/rest/", "oauth.bitrix24.tech"},
+		"look-alike is ignored":    {"https://oauth.bitrix.info.attacker.example/rest/", "oauth.bitrix24.tech"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := &authServerStub{body: appInfoOK}
+			req := parsedAppRequest(t, func(v url.Values) { v.Set("SERVER_ENDPOINT", tc.serverEndpoint) })
+			if _, err := VerifyAppRequest(context.Background(), req, testClientID, WithHTTPClient(stub.client())); err != nil {
+				t.Fatalf("VerifyAppRequest: %v", err)
+			}
+			if len(stub.hosts) != 1 || stub.hosts[0] != tc.want {
+				t.Fatalf("asked %v, want only %s", stub.hosts, tc.want)
+			}
+		})
+	}
+}
+
+// A token of another region is unknown to the first server: the other one is
+// asked, and nothing else.
+func TestVerifyAppRequestFallsBackToTheOtherRegion(t *testing.T) {
+	stub := &authServerStub{byHost: map[string]stubReply{
+		"oauth.bitrix24.tech": {http.StatusUnauthorized, `{"error":"NO_AUTH_FOUND","error_description":"Wrong authorization data"}`},
+		"oauth.bitrix.info":   {http.StatusOK, appInfoOK},
+	}}
+	if _, err := VerifyAppRequest(context.Background(), parsedAppRequest(t, nil), testClientID, WithHTTPClient(stub.client())); err != nil {
+		t.Fatalf("VerifyAppRequest: %v", err)
+	}
+	if strings.Join(stub.hosts, ",") != "oauth.bitrix24.tech,oauth.bitrix.info" {
+		t.Fatalf("asked %v", stub.hosts)
+	}
+}
+
+func TestVerifyAppRequestUnknownEverywhere(t *testing.T) {
+	stub := &authServerStub{status: http.StatusUnauthorized, body: `{"error":"NO_AUTH_FOUND","error_description":"Wrong authorization data"}`}
+	_, err := VerifyAppRequest(context.Background(), parsedAppRequest(t, nil), testClientID, WithHTTPClient(stub.client()))
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "NO_AUTH_FOUND" {
+		t.Fatalf("err = %v, want NO_AUTH_FOUND", err)
+	}
+	if len(stub.hosts) != 2 {
+		t.Fatalf("asked %v, want both servers", stub.hosts)
+	}
+}
+
+// An expired token is known to the server that answered: asking the other one
+// would only double the traffic.
+func TestVerifyAppRequestNoFallbackOnExpiredToken(t *testing.T) {
+	stub := &authServerStub{status: http.StatusUnauthorized, body: `{"error":"expired_token","error_description":"expired"}`}
+	_, err := VerifyAppRequest(context.Background(), parsedAppRequest(t, nil), testClientID, WithHTTPClient(stub.client()))
+	if !errors.Is(err, ErrExpiredToken) || len(stub.hosts) != 1 {
+		t.Fatalf("err = %v, asked %v", err, stub.hosts)
+	}
+}
+
+func installAuth() *AppAuth {
+	return &AppAuth{
+		AccessToken:      "s6p6eclrvim6da22ft9ch94ekreb52lv",
+		RefreshToken:     "4s386p3q0tr8dy89xvmt96234v3dljg8",
+		Domain:           "portal.bitrix24.com",
+		ServerEndpoint:   "https://oauth.bitrix24.tech/rest/",
+		ClientEndpoint:   "https://portal.bitrix24.com/rest/",
+		MemberID:         "a223c6b3710f85df22e9377d6c4f7553",
+		ApplicationToken: "51856fefc120afa4b628cc82d3935cce",
+	}
+}
+
+func TestVerifyAppAuthAccepts(t *testing.T) {
+	stub := &authServerStub{body: appInfoOK}
+	auth := installAuth()
+	info, err := VerifyAppAuth(context.Background(), auth, testClientID, WithHTTPClient(stub.client()))
+	if err != nil {
+		t.Fatalf("VerifyAppAuth: %v", err)
+	}
+	if info.ClientEndpoint != "https://portal.bitrix24.com/rest/" {
+		t.Fatalf("ClientEndpoint = %q", info.ClientEndpoint)
+	}
+	if stub.auths[0] != auth.AccessToken || stub.hosts[0] != "oauth.bitrix24.tech" {
+		t.Fatalf("asked %s with %q", stub.hosts[0], stub.auths[0])
+	}
+
+	// No client_endpoint in the event: nothing to plant, the rest still counts.
+	auth.ClientEndpoint = ""
+	if _, err := VerifyAppAuth(context.Background(), auth, testClientID, WithHTTPClient(stub.client())); err != nil {
+		t.Fatalf("without client_endpoint: %v", err)
+	}
+}
+
+// A forged ONAPPINSTALL tries to plant an endpoint for someone else's portal.
+func TestVerifyAppAuthRejectsForgedInstall(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*AppAuth)
+		reason string
+	}{
+		"planted client_endpoint":  {func(a *AppAuth) { a.ClientEndpoint = "https://attacker.example/rest/" }, "client_endpoint"},
+		"internal client_endpoint": {func(a *AppAuth) { a.ClientEndpoint = "https://169.254.169.254/rest/" }, "client_endpoint"},
+		"endpoint with a port":     {func(a *AppAuth) { a.ClientEndpoint = "https://portal.bitrix24.com:8443/rest/" }, "client_endpoint"},
+		"another domain":           {func(a *AppAuth) { a.Domain = "attacker.example" }, "domain"},
+		"victim member_id":         {func(a *AppAuth) { a.MemberID = "victim-member-id" }, "member_id"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := &authServerStub{body: appInfoOK}
+			auth := installAuth()
+			tc.mutate(auth)
+			_, err := VerifyAppAuth(context.Background(), auth, testClientID, WithHTTPClient(stub.client()))
+			if !errors.Is(err, ErrAppRequestNotVerified) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("err = %v, want ErrAppRequestNotVerified about %s", err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestVerifyAppAuthArguments(t *testing.T) {
+	stub := &authServerStub{body: appInfoOK}
+	opt := WithHTTPClient(stub.client())
+	if _, err := VerifyAppAuth(context.Background(), nil, testClientID, opt); err == nil {
+		t.Error("nil auth: no error")
+	}
+	// Events other than ONAPPINSTALL may come without an access token.
+	noToken := installAuth()
+	noToken.AccessToken = ""
+	if _, err := VerifyAppAuth(context.Background(), noToken, testClientID, opt); err == nil {
+		t.Error("empty access token: no error")
+	}
+	if len(stub.hosts) != 0 {
+		t.Fatalf("invalid arguments still reached the server: %v", stub.hosts)
+	}
+}
+
+func TestSameEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://portal.bitrix24.com/rest/", "https://portal.bitrix24.com/rest/", true},
+		{"https://Portal.Bitrix24.com/rest", "https://portal.bitrix24.com/rest/", true},
+		{"https://portal.bitrix24.com/rest/", "http://portal.bitrix24.com/rest/", false},
+		{"https://portal.bitrix24.com:443/rest/", "https://portal.bitrix24.com/rest/", false},
+		{"https://user@portal.bitrix24.com/rest/", "https://portal.bitrix24.com/rest/", false},
+		{"https://portal.bitrix24.com/rest/?x=1", "https://portal.bitrix24.com/rest/", false},
+		{"", "", false},
+		{"portal.bitrix24.com", "portal.bitrix24.com", false},
+	} {
+		if got := sameEndpoint(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameEndpoint(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
 	}
 }

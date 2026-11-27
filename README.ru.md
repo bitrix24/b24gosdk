@@ -534,10 +534,22 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if _, err := b24gosdk.VerifyAppAuth(r.Context(), &evt.Auth, clientID); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	// Сохранить для дальнейшей работы: access_token, refresh_token,
 	// client_endpoint, member_id и application_token.
 }
 ```
+
+**Проверяйте событие установки, прежде чем сохранять.** Последующие события
+сверяются с сохранённым `application_token`, но при установке сохранённого
+ещё нет, а отправить событие установки с любыми `member_id` и
+`client_endpoint` может кто угодно. Сохранённая без проверки, поддельная
+установка подменяет адрес чужого портала на выбранный отправителем.
+`VerifyAppAuth` спрашивает о `access_token` сервер авторизации и требует,
+чтобы совпали приложение, `member_id`, `domain` и `client_endpoint`.
 
 Для удаления — `ParseOnAppUninstallRequest`. Если payload уже сохранён как JSON,
 есть `ParseOnAppInstall` / `ParseOnAppUninstall`.
@@ -575,7 +587,9 @@ client, err := b24gosdk.NewClientFromAppRequest(req)
 который выбрал отправитель, передаст ему токен (и каждый токен, обновлённый через
 `WithTokenRefresher`) и вернёт ответы этого хоста — в том числе
 `user.admin = true` — как ответы портала. `VerifyAppRequest` спрашивает о
-`AUTH_ID` сервер авторизации по его фиксированному адресу и принимает запрос,
+`AUTH_ID` сервер авторизации — не `DOMAIN` из запроса, а только
+`oauth.bitrix24.tech` или `oauth.bitrix.info`, в зависимости от региона — и
+принимает запрос,
 только если токен выдан вашему приложению (`clientID`) на портале с теми же
 `member_id` и `DOMAIN`, что в запросе; иначе ошибка оборачивает
 `ErrAppRequestNotVerified`. Для фоновой работы собирайте клиент из

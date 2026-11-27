@@ -9,8 +9,8 @@ version numbering follows [semver](https://semver.org/).
 
 ### Security
 
-- **`VerifyAppRequest` — a forged application page request is no longer taken
-  at its word** ([GHSA-457f-f96j-gfhx](https://github.com/bitrix24/b24gosdk/security/advisories/GHSA-457f-f96j-gfhx)).
+- **`VerifyAppRequest` and `VerifyAppAuth` — forged application requests are no
+  longer taken at their word** ([GHSA-457f-f96j-gfhx](https://github.com/bitrix24/b24gosdk/security/advisories/GHSA-457f-f96j-gfhx)).
   The application page POST comes through the user's browser, so anyone can
   send it. `ParseAppRequest` checked `DOMAIN` for syntax only, and the
   documented flow `ParseAppRequest` → `NewClientFromAppRequest` built a client
@@ -18,18 +18,31 @@ version numbering follows [semver](https://semver.org/).
   host received the token, and with `WithTokenRefresher` every renewed one, and
   its answers (`user.admin = true`) came back as the portal's.
 
-  `VerifyAppRequest(ctx, req, clientID)` sends `AUTH_ID` to `app.info` at the
-  fixed address of the authorization server, `oauth.bitrix24.tech`, and accepts
+  `VerifyAppRequest(ctx, req, clientID)` sends `AUTH_ID` to `app.info` on the
+  authorization server, never to the request's `DOMAIN`, and accepts
   the request only if the token was issued to `clientID` on the portal with the
   request's `member_id` and `DOMAIN`. A mismatch wraps the new
   `ErrAppRequestNotVerified`; a token the server rejects comes back as
   `*APIError`. It returns `AppInfo` with what the server reported.
 
+  The same check covers the install event: `VerifyAppAuth(ctx, &evt.Auth,
+  clientID)`. At installation there is no saved `application_token` to compare
+  with, so a forged `ONAPPINSTALL` could plant an endpoint of the sender's
+  choice for someone else's `member_id`. `VerifyAppAuth` also requires the
+  event's `client_endpoint` to be the one the server reports.
+
+  The token is checked with `oauth.bitrix24.tech` or `oauth.bitrix.info` — the
+  servers for Russia and for the rest of the world. `SERVER_ENDPOINT` picks
+  which one is asked first, but only between these two; a server that does not
+  know the token hands over to the other. When `app.info` reports no
+  `install.domain`, the host of `install.client_endpoint` stands in for it.
+
   The README in both languages, `llms.txt`, the package overview and the
-  example now call it before `NewClientFromAppRequest`, and the godoc of
-  `ParseAppRequest`, `ClientEndpoint` and `NewClientFromAppRequest` says that
-  parsing does not authenticate. Existing signatures are unchanged: code that
-  does not call `VerifyAppRequest` is still exposed, so add the call.
+  examples now call the checks before building a client or storing tokens, and
+  the godoc of `ParseAppRequest`, `ParseOnAppInstallRequest`, `ClientEndpoint`
+  and `NewClientFromAppRequest` says that parsing does not authenticate.
+  Existing signatures are unchanged: code that does not call `VerifyAppRequest`
+  and `VerifyAppAuth` is still exposed, so add the calls.
 
 ## [0.2.0] — 2026-08-06
 
