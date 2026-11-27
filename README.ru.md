@@ -562,8 +562,24 @@ if err != nil {
 	http.Error(w, "bad request", http.StatusBadRequest)
 	return
 }
+if _, err := b24gosdk.VerifyAppRequest(r.Context(), req, clientID); err != nil {
+	http.Error(w, "forbidden", http.StatusForbidden)
+	return
+}
 client, err := b24gosdk.NewClientFromAppRequest(req)
 ```
+
+**`ParseAppRequest` не проверяет подлинность.** POST приходит через браузер
+пользователя, поэтому отправить его может кто угодно, с любыми `DOMAIN` и
+`member_id`. Клиент, собранный прямо из такого запроса, обратится к хосту,
+который выбрал отправитель, передаст ему токен (и каждый токен, обновлённый через
+`WithTokenRefresher`) и вернёт ответы этого хоста — в том числе
+`user.admin = true` — как ответы портала. `VerifyAppRequest` спрашивает о
+`AUTH_ID` сервер авторизации по его фиксированному адресу и принимает запрос,
+только если токен выдан вашему приложению (`clientID`) на портале с теми же
+`member_id` и `DOMAIN`, что в запросе; иначе ошибка оборачивает
+`ErrAppRequestNotVerified`. Для фоновой работы собирайте клиент из
+`client_endpoint`, сохранённого при установке, а не из запроса.
 
 `req.AuthID` — access-токен, `req.RefreshID` — refresh-токен; чтобы работать с REST
 дольше часа, сохраните оба.

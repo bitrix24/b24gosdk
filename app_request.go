@@ -44,6 +44,10 @@ var appRequestQueryFields = []string{"DOMAIN", "PROTOCOL", "LANG", "APP_SID"}
 // the query string is ignored, because URLs end up in server logs.
 //
 // The body is limited to 1 MiB.
+//
+// Parsing does not authenticate. Anyone can send this request to the
+// application's handler, and every field in it, DOMAIN and member_id included,
+// is whatever the sender put there. Call VerifyAppRequest before trusting it.
 func ParseAppRequest(r *http.Request) (*AppRequest, error) {
 	body, err := postFormValues(r)
 	if err != nil {
@@ -69,7 +73,8 @@ func ParseAppRequest(r *http.Request) (*AppRequest, error) {
 //
 // DOMAIN and AUTH_ID are required: without them no REST client can be built.
 // DOMAIN is additionally checked to be a plain host, so that a forged request
-// cannot turn it into an arbitrary URL.
+// cannot turn it into an arbitrary URL. That check is about syntax only: any
+// host passes it, so the result still has to go through VerifyAppRequest.
 func ParseAppRequestForm(values url.Values) (*AppRequest, error) {
 	req := &AppRequest{
 		Domain:      values.Get("DOMAIN"),
@@ -101,7 +106,9 @@ func ParseAppRequestForm(values url.Values) (*AppRequest, error) {
 	return req, nil
 }
 
-// ClientEndpoint returns the REST endpoint of the portal the request came from.
+// ClientEndpoint returns the REST endpoint built from the DOMAIN of the request.
+// It is the portal the request claims to come from: trust it only after
+// VerifyAppRequest.
 //
 // The scheme is always https: REST requires it, and a plain http call is
 // rejected by Bitrix24 with INVALID_REQUEST. The PROTOCOL field is therefore
@@ -115,6 +122,11 @@ func (r *AppRequest) ClientEndpoint() string {
 
 // NewClientFromAppRequest creates a client authorized by the access token of an
 // application request.
+//
+// The client talks to the DOMAIN of the request. Pass only a request that
+// VerifyAppRequest accepted: for a forged one the client would send the token
+// — and, with WithTokenRefresher, every renewed token — to a host the sender
+// chose, and return that host's answers as the portal's.
 //
 // Note that the access token lives about an hour. For long running work store
 // AuthID and RefreshID and renew the token when it expires.

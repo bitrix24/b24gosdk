@@ -5,6 +5,32 @@ Every notable change to the project is recorded in this file.
 The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 version numbering follows [semver](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- **`VerifyAppRequest` — a forged application page request is no longer taken
+  at its word** ([GHSA-457f-f96j-gfhx](https://github.com/bitrix24/b24gosdk/security/advisories/GHSA-457f-f96j-gfhx)).
+  The application page POST comes through the user's browser, so anyone can
+  send it. `ParseAppRequest` checked `DOMAIN` for syntax only, and the
+  documented flow `ParseAppRequest` → `NewClientFromAppRequest` built a client
+  for whatever host the sender named — any domain, IP address or port. That
+  host received the token, and with `WithTokenRefresher` every renewed one, and
+  its answers (`user.admin = true`) came back as the portal's.
+
+  `VerifyAppRequest(ctx, req, clientID)` sends `AUTH_ID` to `app.info` at the
+  fixed address of the authorization server, `oauth.bitrix24.tech`, and accepts
+  the request only if the token was issued to `clientID` on the portal with the
+  request's `member_id` and `DOMAIN`. A mismatch wraps the new
+  `ErrAppRequestNotVerified`; a token the server rejects comes back as
+  `*APIError`. It returns `AppInfo` with what the server reported.
+
+  The README in both languages, `llms.txt`, the package overview and the
+  example now call it before `NewClientFromAppRequest`, and the godoc of
+  `ParseAppRequest`, `ClientEndpoint` and `NewClientFromAppRequest` says that
+  parsing does not authenticate. Existing signatures are unchanged: code that
+  does not call `VerifyAppRequest` is still exposed, so add the call.
+
 ## [0.2.0] — 2026-08-06
 
 Everything here was found by porting 17 tutorials from the Bitrix24

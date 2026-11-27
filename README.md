@@ -574,8 +574,24 @@ if err != nil {
 	http.Error(w, "bad request", http.StatusBadRequest)
 	return
 }
+if _, err := b24gosdk.VerifyAppRequest(r.Context(), req, clientID); err != nil {
+	http.Error(w, "forbidden", http.StatusForbidden)
+	return
+}
 client, err := b24gosdk.NewClientFromAppRequest(req)
 ```
+
+**`ParseAppRequest` does not authenticate.** The POST arrives through the
+user's browser, so anyone can send it, with any `DOMAIN` and `member_id`. Built
+straight from such a request, the client would call a host the sender chose,
+send it the token (and every token renewed by `WithTokenRefresher`) and return
+that host's answers — `user.admin = true` included — as the portal's.
+`VerifyAppRequest` asks the authorization server about `AUTH_ID` at its fixed
+address and accepts the request only if the token was issued to your
+application (`clientID`) on the portal with the request's `member_id` and
+`DOMAIN`; otherwise the error wraps `ErrAppRequestNotVerified`. For background
+work, build the client from the `client_endpoint` stored at installation rather
+than from a request.
 
 `req.AuthID` is the access token, `req.RefreshID` the refresh token; to keep
 working with REST for longer than an hour, save both.

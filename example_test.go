@@ -299,6 +299,12 @@ func ExampleParseAppRequest() {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		// Anyone can send this POST: check it with the authorization server
+		// before building a client from its DOMAIN.
+		if _, err := b24.VerifyAppRequest(r.Context(), req, os.Getenv("B24_CLIENT_ID")); err != nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		client, err := b24.NewClientFromAppRequest(req)
 		if err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)

@@ -16,6 +16,7 @@
 // which is what keeps an application working afterwards:
 //
 //	req, err := b24gosdk.ParseAppRequest(r)
+//	_, err = b24gosdk.VerifyAppRequest(ctx, req, clientID) // anyone can send that POST
 //	client, err := b24gosdk.NewClientFromAppRequest(req)
 //
 // Pass WithTokenRefresher to have the SDK renew an expired token on its own;
