@@ -545,10 +545,22 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if _, err := b24gosdk.VerifyAppAuth(r.Context(), &evt.Auth, clientID); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	// Persist for the work ahead: access_token, refresh_token,
 	// client_endpoint, member_id and application_token.
 }
 ```
+
+**Verify the install event before storing it.** Later events are checked
+against the saved `application_token`, but at installation nothing is saved
+yet, and anyone can send an install event with any `member_id` and
+`client_endpoint`. Stored unchecked, a forged install plants an address of the
+sender's choice for someone else's portal. `VerifyAppAuth` asks the
+authorization server about `access_token` and requires the application, the
+`member_id`, the `domain` and the `client_endpoint` to match.
 
 For uninstall, `ParseOnAppUninstallRequest`. If the payload is already stored as
 JSON, there are `ParseOnAppInstall` / `ParseOnAppUninstall`.
@@ -574,8 +586,25 @@ if err != nil {
 	http.Error(w, "bad request", http.StatusBadRequest)
 	return
 }
+if _, err := b24gosdk.VerifyAppRequest(r.Context(), req, clientID); err != nil {
+	http.Error(w, "forbidden", http.StatusForbidden)
+	return
+}
 client, err := b24gosdk.NewClientFromAppRequest(req)
 ```
+
+**`ParseAppRequest` does not authenticate.** The POST arrives through the
+user's browser, so anyone can send it, with any `DOMAIN` and `member_id`. Built
+straight from such a request, the client would call a host the sender chose,
+send it the token (and every token renewed by `WithTokenRefresher`) and return
+that host's answers — `user.admin = true` included — as the portal's.
+`VerifyAppRequest` asks the authorization server about `AUTH_ID` — never the
+request's `DOMAIN`, only `oauth.bitrix24.tech` or `oauth.bitrix.info`, by
+region — and accepts the request only if the token was issued to your
+application (`clientID`) on the portal with the request's `member_id` and
+`DOMAIN`; otherwise the error wraps `ErrAppRequestNotVerified`. For background
+work, build the client from the `client_endpoint` stored at installation rather
+than from a request.
 
 `req.AuthID` is the access token, `req.RefreshID` the refresh token; to keep
 working with REST for longer than an hour, save both.
