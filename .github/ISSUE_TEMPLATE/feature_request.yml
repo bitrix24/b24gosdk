@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Worth checking first: **wrappers for specific REST methods are not added
-        to this SDK.** Any method is called by name through `Core().Call`, so a
-        method Bitrix24 released today is callable today.
+        Any REST method is available through `Core().Call`. For a typed method
+        proposal, include the REST version and the request and response types
+        you would use.
 
   - type: textarea
     id: problem

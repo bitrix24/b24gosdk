@@ -7,6 +7,14 @@ version numbering follows [semver](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Typed REST methods for profiles and users (`profile`, `user.current`,
+  `user.get`), CRM deals (`crm.deal.get`, `crm.deal.list`,
+  `crm.deal.add`), and tasks (`tasks.task.get`, `tasks.task.list`).
+  The CRM and task methods use REST 3.0 and share list parameters through
+  the `restv3` package. All typed clients reuse the existing `Core`.
+
 ### Security
 
 - **`VerifyAppRequest` and `VerifyAppAuth` — forged application requests are no

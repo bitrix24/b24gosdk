@@ -1,27 +1,28 @@
 # b24gosdk
 
 > Go client for the Bitrix24 REST API. Import path `github.com/bitrix24/b24gosdk`,
-> package `b24gosdk` (import it as `b24`). It is a UNIVERSAL caller: every REST
-> method is reached by NAME through `client.Core()`. There are no per-method
-> wrappers, so a method Bitrix24 shipped today is callable today.
+> package `b24gosdk` (import it as `b24`). Any REST method is callable by name
+> through `client.Core()`. The `user`, `crm`, and `tasks` packages also provide
+> typed calls for selected methods.
 
 This file orients an AI coding agent writing an integration. Read it before
 writing code. Full API docs with examples: `go doc github.com/bitrix24/b24gosdk`.
 
-## Method names and parameters are NOT in this SDK — do not invent them
+## Choose a typed method or call by name
 
-The SDK never validates or enumerates method names: `Call` sends whatever string
-you pass. So the method name and its parameter shape are what you are most
-likely to get wrong.
+Use `user.New(client.Core())` for `profile`, `user.current`, and `user.get`
+on `/rest/` URLs. Use `crm.New(client.Core())` for CRM deal get, list and add,
+and `tasks.New(client.Core())` for task get and list on REST 3.0 `/rest/api/`
+URLs. For other methods, pass the documented name and parameters to `Core.Call`.
+Check the endpoint version, since same-named methods can have different contracts.
 
 - Do NOT guess. It is `crm.deal.add`, not `crm.deals.create`.
 - Take exact names and parameters from the OFFICIAL Bitrix24 REST docs MCP
   server: https://apidocs.bitrix24.com/ai-tools/mcp.html (tools `bitrix-search`,
   `bitrix-method-details`). If it is not connected, ask the user to connect it or
   consult https://apidocs.bitrix24.ru/ — do not proceed on a guessed name.
-- Result SHAPES are also per-method Bitrix facts, not SDK facts: whether
-  `crm.deal.add` answers a bare id and `crm.deal.update` a bool comes from the
-  docs, not from here.
+- Check the result shape for that API version. For example, `crm.deal.add`
+  returns a bare ID on `/rest/` and an object with `id` on `/rest/api/`.
 
 ## The seven things an agent gets wrong with THIS SDK
 
