@@ -118,7 +118,9 @@ authorization.
 | --- | --- | --- |
 | `user` | `profile`, `user.current`, `user.get` | `/rest/` |
 | `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
-| `tasks` | `tasks.task.get`, `tasks.task.list` | `/rest/api/` |
+| `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update` | `/rest/api/` |
+| `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update` | `/rest/api/` |
 
 ```go
 import (
@@ -135,7 +137,7 @@ rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
 })
 ```
 
-The `Raw` field on user, deal, and task records preserves selected fields
+The `Raw` field on user, CRM, and task records preserves selected fields
 outside the Go struct, including custom fields and related objects.
 `user.Client.Get` returns the server's `Next` and `Total` when provided. REST 3.0
 list methods return one page. Use `Pagination` to fetch subsequent pages.

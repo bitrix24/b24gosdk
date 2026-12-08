@@ -12,8 +12,10 @@ writing code. Full API docs with examples: `go doc github.com/bitrix24/b24gosdk`
 
 Use `user.New(client.Core())` for `profile`, `user.current`, and `user.get`
 on `/rest/` URLs. Use `crm.New(client.Core())` for CRM deal get, list and add,
-and `tasks.New(client.Core())` for task get and list on REST 3.0 `/rest/api/`
-URLs. For other methods, pass the documented name and parameters to `Core.Call`.
+and contact and company get, list, add and update. Use `tasks.New(client.Core())`
+for task get, list, add and update. The CRM and task clients use REST 3.0
+`/rest/api/` URLs. For other methods, pass the documented name and parameters
+to `Core.Call`.
 Check the endpoint version, since same-named methods can have different contracts.
 
 - Do NOT guess. It is `crm.deal.add`, not `crm.deals.create`.

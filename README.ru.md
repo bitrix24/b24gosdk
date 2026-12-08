@@ -114,7 +114,9 @@ client.SetAccessToken(resp.AccessToken)
 | --- | --- | --- |
 | `user` | `profile`, `user.current`, `user.get` | `/rest/` |
 | `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
-| `tasks` | `tasks.task.get`, `tasks.task.list` | `/rest/api/` |
+| `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update` | `/rest/api/` |
+| `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update` | `/rest/api/` |
 
 ```go
 import (
@@ -131,7 +133,7 @@ rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
 })
 ```
 
-Поле `Raw` в данных пользователя, сделки и задачи сохраняет поля ответа
+Поле `Raw` в данных пользователей, CRM и задач сохраняет поля ответа
 за пределами Go-структуры, включая пользовательские поля и связанные объекты.
 `user.Client.Get` возвращает `Next` и `Total`, если они есть в ответе сервера.
 Списки REST 3.0 возвращают одну страницу. Следующие страницы запрашивайте
