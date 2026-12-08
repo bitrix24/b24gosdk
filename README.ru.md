@@ -26,9 +26,7 @@ found in current directory or any parent directory` и ничего не ста�
 Справочник API — на [pkg.go.dev](https://pkg.go.dev/github.com/bitrix24/b24gosdk).
 
 **Пишете интеграцию с ИИ-агентом?** Дайте ему [`llms.txt`](llms.txt) — это точка
-входа, написанная именно для него: чего в этом SDK нет (имён методов REST — их
-нельзя выдумывать), семь вещей, которые агент делает не так именно с этим SDK, и
-ловушки, которые стоят данных, а не ошибки.
+входа с правилами работы с SDK, ссылками на документацию REST и примерами.
 
 ## Быстрый старт (вебхук)
 
@@ -39,8 +37,8 @@ res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
 })
 ```
 
-Любой метод REST вызывается по имени — обёрток на каждый метод нет намеренно,
-поэтому метод, выпущенный Битрикс24 сегодня, доступен сегодня же.
+Через Core можно вызвать по имени любой метод REST, в том числе только что
+выпущенный. Для отдельных вызовов есть [типизированные методы](#типизированные-методы).
 
 ## OAuth (приложения)
 
@@ -106,6 +104,38 @@ client.SetAccessToken(resp.AccessToken)
 - `Client` — точка входа.
 - `Core()` — универсальный вызов любого метода REST: `Call`, `CallJSON`,
   `CallMultipart`.
+
+## Типизированные методы
+
+Передайте существующий `Core` в типизированный клиент. Так вызовы используют
+те же настройки HTTP и авторизации.
+
+| Пакет | Методы REST | Адрес |
+| --- | --- | --- |
+| `user` | `profile`, `user.current`, `user.get` | `/rest/` |
+| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list` | `/rest/api/` |
+
+```go
+import (
+	b24 "github.com/bitrix24/b24gosdk"
+	"github.com/bitrix24/b24gosdk/restv3"
+	"github.com/bitrix24/b24gosdk/tasks"
+)
+
+// В адресе webhookV3 есть сегмент /rest/api/.
+client := b24.NewClient(webhookV3)
+rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
+	Select:     []string{"id", "title"},
+	Pagination: &restv3.Pagination{Page: 1, Limit: 20},
+})
+```
+
+Поле `Raw` в данных пользователя, сделки и задачи сохраняет поля ответа
+за пределами Go-структуры, включая пользовательские поля и связанные объекты.
+`user.Client.Get` возвращает `Next` и `Total`, если они есть в ответе сервера.
+Списки REST 3.0 возвращают одну страницу. Следующие страницы запрашивайте
+через `Pagination`. Примеры адресов есть в разделе [REST API 3.0](#rest-api-30).
 
 ## Универсальный вызов
 

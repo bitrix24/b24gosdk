@@ -21,8 +21,8 @@ The rules are derived from the SDK's existing code; new code follows them.
   there is no need to add any without a strong reason.
 - **Settings travel as option functions**: `Option func(*coreOptions)` in the
   root package, `oauth.Option` in `oauth`.
-- **Method parameters are `any`, responses are `json.RawMessage`.** The SDK
-  describes no typed response structs for individual methods.
+- **Core accepts `any` and exposes `json.RawMessage` results.** Typed method
+  packages model the documented request and the stable parts of the result.
 - **Methods are safe on a nil receiver**: a call on a nil value does not panic,
   it returns an error or a zero value.
 - **Exported symbols are documented** with a godoc comment.
@@ -37,20 +37,14 @@ The rules are derived from the SDK's existing code; new code follows them.
   package, `b24 oauth:` — the `oauth` package.
 - The Go version is the one in `go.mod`.
 
-## REST methods are not wrapped
+## Typed REST methods
 
-There are no per-method wrappers in the SDK, and none should be added: a method
-is called by name through `Core`, so all of REST is available at once,
-including methods released after the SDK.
-
-The repository used to hold generated wrappers (`zz_generated_*.go`,
-`methods.list`, `cmd/sdkgen`). They were removed: each came down to
-`func(ctx, params any) (json.RawMessage, error)` around `CallJSON` — that is,
-it gave neither compile-time checking of parameters nor a typed result, while
-demanding maintenance and lagging behind the API.
-
-Typed methods may come back later — but with real parameter and result types,
-and additively, without breaking the universal call.
+Add typed methods to domain packages and reuse `Core` for the call. Each
+method should provide a typed request or explicit arguments and a typed
+result. Keep dynamic filters and custom fields representable, and check
+the documented response shape with an HTTP fixture. For REST 3.0 methods
+with a name shared by an earlier API version, check the URL version before
+making the call.
 
 ## Security
 

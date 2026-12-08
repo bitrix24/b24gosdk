@@ -2,9 +2,8 @@ package b24gosdk
 
 // Client is the main SDK entry point.
 //
-// Every REST method is reached through Core: the SDK ships no per-method
-// wrappers, so a method Bitrix24 released today is callable today, without
-// waiting for the SDK to catch up.
+// Core can call any REST method by name. Typed method packages also take
+// a Core, so all calls share the client's transport and authorization state.
 //
 //	res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
 //		"fields": map[string]any{"TITLE": "New Deal"},

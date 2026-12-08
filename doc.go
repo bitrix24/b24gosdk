@@ -26,9 +26,9 @@
 // Pass WithTokenRefresher to have the SDK renew an expired token on its own;
 // oauth.Refresher implements renewal including the rotation of refresh tokens.
 //
-// Every REST method is called the same way, by name, through Core. The SDK
-// ships no per-method wrappers: a method Bitrix24 released today is callable
-// today, and nothing has to be regenerated when the API grows.
+// Core can call any REST method by name. The user package provides typed
+// profile and user methods, and the crm and tasks packages provide selected
+// typed REST 3.0 methods. Construct a typed client with an existing Core.
 //
 //	res, err := client.Core().Call(ctx, "crm.deal.list", params)
 //

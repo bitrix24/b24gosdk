@@ -28,10 +28,8 @@ The API reference is on
 [pkg.go.dev](https://pkg.go.dev/github.com/bitrix24/b24gosdk).
 
 **Writing an integration with an AI agent?** Hand it [`llms.txt`](llms.txt) —
-an entry point written for exactly that reader: what this SDK does not hold
-(REST method names, which must not be invented), the seven things an agent gets
-wrong with this SDK specifically, and the traps that cost data rather than an
-error.
+an entry point with the SDK's calling conventions, REST documentation links,
+and examples.
 
 ## Quick start (webhook)
 
@@ -42,8 +40,8 @@ res, err := client.Core().Call(ctx, "crm.deal.add", map[string]any{
 })
 ```
 
-Every REST method is called by name — the absence of per-method wrappers is
-deliberate, and it is why a method Bitrix24 released today is callable today.
+Core can call any REST method by name, including methods newly released by
+Bitrix24. [Typed methods](#typed-methods) are available for selected calls.
 
 ## OAuth (applications)
 
@@ -110,6 +108,38 @@ client.SetAccessToken(resp.AccessToken)
 - `Client` — the entry point.
 - `Core()` — the universal call for any REST method: `Call`, `CallJSON`,
   `CallMultipart`.
+
+## Typed methods
+
+Pass the existing `Core` to a typed client to share HTTP configuration and
+authorization.
+
+| Package | REST methods | Endpoint |
+| --- | --- | --- |
+| `user` | `profile`, `user.current`, `user.get` | `/rest/` |
+| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list` | `/rest/api/` |
+
+```go
+import (
+	b24 "github.com/bitrix24/b24gosdk"
+	"github.com/bitrix24/b24gosdk/restv3"
+	"github.com/bitrix24/b24gosdk/tasks"
+)
+
+// webhookV3 uses a /rest/api/ URL.
+client := b24.NewClient(webhookV3)
+rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
+	Select:     []string{"id", "title"},
+	Pagination: &restv3.Pagination{Page: 1, Limit: 20},
+})
+```
+
+The `Raw` field on user, deal, and task records preserves selected fields
+outside the Go struct, including custom fields and related objects.
+`user.Client.Get` returns the server's `Next` and `Total` when provided. REST 3.0
+list methods return one page. Use `Pagination` to fetch subsequent pages.
+See [REST API 3.0](#rest-api-30) for endpoint examples.
 
 ## The universal call
 
