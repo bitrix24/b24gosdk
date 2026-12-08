@@ -175,3 +175,10 @@ func TestDealListPreservesRESTError(t *testing.T) {
 		t.Errorf("DealList error = %v, want ErrMethodNotFound", err)
 	}
 }
+
+func TestDealNilUnmarshal(t *testing.T) {
+	var deal *crm.Deal
+	if err := deal.UnmarshalJSON([]byte(`{"id":42}`)); err == nil {
+		t.Fatal("nil deal receiver accepted")
+	}
+}

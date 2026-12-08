@@ -46,6 +46,9 @@ type Deal struct {
 // UnmarshalJSON decodes known fields and retains all fields in Raw. An explicit
 // empty Select can produce an empty array for a row in the list response.
 func (d *Deal) UnmarshalJSON(data []byte) error {
+	if d == nil {
+		return fmt.Errorf("b24gosdk: cannot decode deal into nil receiver")
+	}
 	type deal Deal
 	var decoded deal
 	kind := b24.Result(data).Kind()
