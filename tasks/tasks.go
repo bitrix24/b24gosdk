@@ -83,15 +83,7 @@ func (c *Client) Get(ctx context.Context, params GetParams, opts ...b24.CallOpti
 		wire["select"] = params.Select
 	}
 
-	raw, err := c.call(ctx, method, wire, "item", b24.KindObject, opts...)
-	if err != nil {
-		return nil, err
-	}
-	var task Task
-	if err := json.Unmarshal(raw, &task); err != nil {
-		return nil, fmt.Errorf("b24gosdk: %s: decode task: %w", method, err)
-	}
-	return &task, nil
+	return c.callTask(ctx, method, wire, opts...)
 }
 
 // List calls tasks.task.list and returns one page selected by Pagination.
@@ -120,6 +112,18 @@ func (c *Client) List(ctx context.Context, params ListParams, opts ...b24.CallOp
 		return nil, fmt.Errorf("b24gosdk: %s: decode tasks: %w", method, err)
 	}
 	return tasks, nil
+}
+
+func (c *Client) callTask(ctx context.Context, method string, params b24.Params, opts ...b24.CallOption) (*Task, error) {
+	raw, err := c.call(ctx, method, params, "item", b24.KindObject, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var task Task
+	if err := json.Unmarshal(raw, &task); err != nil {
+		return nil, fmt.Errorf("b24gosdk: %s: decode task: %w", method, err)
+	}
+	return &task, nil
 }
 
 func (c *Client) call(ctx context.Context, method string, params b24.Params, key string, kind b24.Kind, opts ...b24.CallOption) (json.RawMessage, error) {

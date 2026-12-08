@@ -14,6 +14,9 @@ version numbering follows [semver](https://semver.org/).
   `crm.deal.add`), and tasks (`tasks.task.get`, `tasks.task.list`).
   The CRM and task methods use REST 3.0 and share list parameters through
   the `restv3` package. All typed clients reuse the existing `Core`.
+- Typed REST 3.0 get, list, add and update methods for CRM contacts and
+  companies, and typed task creation and updates. Request types can represent
+  partial updates, including explicit empty values where the API permits them.
 
 ### Security
 

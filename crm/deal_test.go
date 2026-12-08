@@ -20,7 +20,7 @@ import (
 	"github.com/bitrix24/b24gosdk/restv3"
 )
 
-func dealServer(t *testing.T, check func(*http.Request), response string) *httptest.Server {
+func crmServer(t *testing.T, check func(*http.Request), response string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -34,7 +34,7 @@ func dealServer(t *testing.T, check func(*http.Request), response string) *httpt
 	return srv
 }
 
-func checkDealRequest(t *testing.T, r *http.Request, path, body string) {
+func checkCRMRequest(t *testing.T, r *http.Request, path, body string) {
 	t.Helper()
 	if r.URL.Path != path {
 		t.Errorf("path = %q, want %q", r.URL.Path, path)
@@ -47,8 +47,8 @@ func checkDealRequest(t *testing.T, r *http.Request, path, body string) {
 
 func TestDealGet(t *testing.T) {
 	const customField = "UF_CRM_123"
-	srv := dealServer(t, func(r *http.Request) {
-		checkDealRequest(t, r, "/rest/api/1/tok/crm.deal.get", `{"id":42,"select":["title","opened","UF_CRM_123"]}`)
+	srv := crmServer(t, func(r *http.Request) {
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.deal.get", `{"id":42,"select":["title","opened","UF_CRM_123"]}`)
 	}, `{"result":{"item":{"title":"Example","opened":false,"UF_CRM_123":["value"]}}}`)
 	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
 	got, err := client.DealGet(context.Background(), crm.DealGetParams{ID: 42, Select: []string{"title", "opened", customField}})
@@ -64,8 +64,8 @@ func TestDealGet(t *testing.T) {
 }
 
 func TestDealList(t *testing.T) {
-	srv := dealServer(t, func(r *http.Request) {
-		checkDealRequest(t, r, "/rest/api/crm.deal.list", `{"auth":"token","filter":[["opened",false]],"order":{"title":"ASC","id":"DESC"},"pagination":{"page":2,"limit":10},"select":["id"]}`)
+	srv := crmServer(t, func(r *http.Request) {
+		checkCRMRequest(t, r, "/rest/api/crm.deal.list", `{"auth":"token","filter":[["opened",false]],"order":{"title":"ASC","id":"DESC"},"pagination":{"page":2,"limit":10},"select":["id"]}`)
 	}, `{"result":{"items":[{"id":"7"},{"id":8}]}}`)
 	client := crm.New(b24.NewOAuthClient(srv.URL+"/rest/api/", "token").Core())
 	got, err := client.DealList(context.Background(), crm.DealListParams{
@@ -86,8 +86,8 @@ func TestDealList(t *testing.T) {
 }
 
 func TestDealListExplicitEmptySelect(t *testing.T) {
-	srv := dealServer(t, func(r *http.Request) {
-		checkDealRequest(t, r, "/rest/api/1/tok/crm.deal.list", `{"select":[]}`)
+	srv := crmServer(t, func(r *http.Request) {
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.deal.list", `{"select":[]}`)
 	}, `{"result":{"items":[[]]}}`)
 	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
 	got, err := client.DealList(context.Background(), crm.DealListParams{Select: []string{}})
@@ -117,8 +117,8 @@ func TestDealAdd(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := dealServer(t, func(r *http.Request) {
-				checkDealRequest(t, r, "/rest/api/1/tok/crm.deal.add", tc.body)
+			srv := crmServer(t, func(r *http.Request) {
+				checkCRMRequest(t, r, "/rest/api/1/tok/crm.deal.add", tc.body)
 			}, `{"result":{"id":42}}`)
 			client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
 			originalFields := maps.Clone(tc.params.Fields)
@@ -152,7 +152,7 @@ func TestDealAddDoesNotReplayAmbiguousFailure(t *testing.T) {
 }
 
 func TestDealMethodsRejectWrongVersion(t *testing.T) {
-	srv := dealServer(t, func(r *http.Request) {
+	srv := crmServer(t, func(r *http.Request) {
 		t.Errorf("unexpected request to %s", r.URL.Path)
 	}, `{"result":{"id":42}}`)
 	for _, client := range []*crm.Client{nil, crm.New(nil), crm.New(b24.NewClient(srv.URL + "/rest/1/test-secret/").Core())} {
