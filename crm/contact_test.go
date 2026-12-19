@@ -111,3 +111,29 @@ func TestContactUnmarshalNilReceiver(t *testing.T) {
 		t.Error("nil contact accepted JSON")
 	}
 }
+
+func TestContactUpdateResultPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response string
+		wantErr  bool
+	}{
+		{"false", `{"result":{"result":false}}`, false},
+		{"omitted", `{"result":{}}`, true},
+		{"null", `{"result":{"result":null}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := crmServer(t, func(r *http.Request) {
+				checkCRMRequest(t, r, "/rest/api/1/tok/crm.contact.update", `{"fields":{"export":false},"id":42}`)
+			}, tc.response)
+			client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+			updated, err := client.ContactUpdate(context.Background(), crm.ContactUpdateParams{
+				ID:     42,
+				Fields: crm.ContactFields{Export: b24test.Ptr(false)},
+			})
+			if updated || (err != nil) != tc.wantErr {
+				t.Errorf("ContactUpdate = %v, %v; want false, error present = %v", updated, err, tc.wantErr)
+			}
+		})
+	}
+}

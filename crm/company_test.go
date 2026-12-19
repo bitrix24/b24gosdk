@@ -79,7 +79,7 @@ func TestCompanyAdd(t *testing.T) {
 
 func TestCompanyUpdate(t *testing.T) {
 	srv := crmServer(t, func(r *http.Request) {
-		checkCRMRequest(t, r, "/rest/api/1/tok/crm.company.update", `{"fields":{"comments":"","contactsId":[],"email":[],"logo":null,"opened":false},"id":42}`)
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.company.update", `{"fields":{"comments":"","contactsId":[],"email":[],"logo":null,"opened":false,"revenue":0},"id":42}`)
 	}, `{"result":{"result":true}}`)
 	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
 	updated, err := client.CompanyUpdate(context.Background(), crm.CompanyUpdateParams{
@@ -89,10 +89,28 @@ func TestCompanyUpdate(t *testing.T) {
 			ContactsID: []b24.ID{},
 			Email:      []crm.FieldValueInput{},
 			Opened:     b24test.Ptr(false),
-			Extra:      b24.Params{"logo": nil},
+			Revenue:    b24test.Ptr(0.0),
+			Extra:      b24.Params{"logo": nil, "revenue": 100},
 		},
 	})
 	if err != nil || !updated {
 		t.Errorf("CompanyUpdate = %v, %v, want true", updated, err)
+	}
+}
+
+func TestCompanyListDistinguishesOmittedFieldsFromZeroValues(t *testing.T) {
+	srv := crmServer(t, func(r *http.Request) {
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.company.list", `{}`)
+	}, `{"result":{"items":[{"id":1},{"id":2,"revenue":0,"opened":false,"contactsId":[]}]}}`)
+	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+	rows, err := client.CompanyList(context.Background(), crm.CompanyListParams{})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("CompanyList = %+v, %v; want two companies", rows, err)
+	}
+	if c := rows[0]; c.Revenue != nil || c.Opened != nil || c.ContactsID != nil {
+		t.Errorf("omitted fields should be nil: %+v", c)
+	}
+	if c := rows[1]; c.Revenue == nil || *c.Revenue != 0 || c.Opened == nil || *c.Opened || c.ContactsID == nil || len(c.ContactsID) != 0 {
+		t.Errorf("expected explicit zero, false and empty contacts: %+v", c)
 	}
 }
