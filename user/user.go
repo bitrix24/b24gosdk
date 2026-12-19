@@ -201,9 +201,16 @@ func (c *Client) Fields(ctx context.Context, opts ...b24.CallOption) (map[string
 	if err != nil {
 		return nil, err
 	}
-	var labels map[string]string
-	if err := decodeObject(method, res.Result, &labels); err != nil {
+	var fields map[string]*string
+	if err := decodeObject(method, res.Result, &fields); err != nil {
 		return nil, err
+	}
+	labels := make(map[string]string, len(fields))
+	for key, label := range fields {
+		if label == nil {
+			return nil, fmt.Errorf("b24gosdk: %s: expected a string field label", method)
+		}
+		labels[key] = *label
 	}
 	return labels, nil
 }
