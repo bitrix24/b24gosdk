@@ -144,8 +144,46 @@ func TestUserErrors(t *testing.T) {
 		t.Errorf("Profile used a REST 3.0 client: err = %v, calls = %d", err, len(portal.Calls()))
 	}
 
+	if _, err := v3.Admin(ctx); err == nil || len(portal.Calls()) != 3 {
+		t.Errorf("Admin used a REST 3.0 client: err = %v, calls = %d", err, len(portal.Calls()))
+	}
+	if _, err := v3.Fields(ctx); err == nil || len(portal.Calls()) != 3 {
+		t.Errorf("Fields used a REST 3.0 client: err = %v, calls = %d", err, len(portal.Calls()))
+	}
+
 	var uninitialized *user.Client
 	if _, err := uninitialized.Current(ctx); err == nil {
 		t.Error("Current accepted a nil client")
+	}
+}
+
+func TestAdminAndFields(t *testing.T) {
+	ctx := context.Background()
+	p := b24test.NewPortal(t).
+		On("user.admin", b24test.Result(false), b24test.Result(true), b24test.Result(nil), b24test.Result("true")).
+		On("user.fields", b24test.Result(map[string]string{"NAME": "Имя", "UF_USR_42": "Office"}), b24test.Result([]string{}))
+	c := user.New(p.Client().Core())
+	for _, want := range []bool{false, true} {
+		if got, err := c.Admin(ctx); err != nil || got != want {
+			t.Fatalf("Admin = %v, %v, want %v", got, err, want)
+		}
+	}
+	for _, bad := range []string{"null", "string"} {
+		if _, err := c.Admin(ctx); err == nil {
+			t.Errorf("Admin accepted %s", bad)
+		}
+	}
+	if got, err := c.Fields(ctx); err != nil || got["NAME"] != "Имя" || got["UF_USR_42"] != "Office" {
+		t.Fatalf("Fields = %v, %v", got, err)
+	}
+	if _, err := c.Fields(ctx); err == nil {
+		t.Error("Fields accepted an array")
+	}
+	for _, method := range []string{"user.admin", "user.fields"} {
+		for _, req := range p.CallsTo(method) {
+			if string(req.Body) != "{}" {
+				t.Errorf("%s body = %s", method, req.Body)
+			}
+		}
 	}
 }

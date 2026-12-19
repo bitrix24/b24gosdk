@@ -147,7 +147,7 @@ func TestUpdateDecodesOnlyNestedBooleans(t *testing.T) {
 	}
 }
 
-func TestAddDoesNotRetryAmbiguousFailure(t *testing.T) {
+func TestWritesDoNotRetryAmbiguousFailure(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -162,5 +162,43 @@ func TestAddDoesNotRetryAmbiguousFailure(t *testing.T) {
 	_, err := client.Add(context.Background(), tasks.AddParams{Title: "Collect feedback", CreatorID: 29, ResponsibleID: 42})
 	if err == nil || calls.Load() != 1 {
 		t.Fatalf("Add error = %v after %d attempts, want error after one", err, calls.Load())
+	}
+	calls.Store(0)
+	_, err = client.Delete(context.Background(), 81)
+	if err == nil || calls.Load() != 1 {
+		t.Fatalf("Delete error = %v after %d attempts, want error after one", err, calls.Load())
+	}
+}
+
+func TestDelete(t *testing.T) {
+	for _, tc := range []struct {
+		response      string
+		want, wantErr bool
+	}{
+		{`{"result":{"result":true}}`, true, false},
+		{`{"result":{"result":false}}`, false, false},
+		{`{"result":{}}`, false, true},
+		{`{"result":{"result":null}}`, false, true},
+		{`{"result":true}`, false, true},
+	} {
+		t.Run(tc.response, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkRequest(t, r, "/rest/api/1/tok/tasks.task.delete", `{"id":81}`)
+				io.WriteString(w, tc.response)
+			}))
+			defer srv.Close()
+			c := tasks.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+			if got, err := c.Delete(context.Background(), 81); got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("Delete = %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestDeleteRequiresREST3(t *testing.T) {
+	for _, c := range []*tasks.Client{nil, tasks.New(nil), tasks.New(b24.NewClient("https://example.invalid/rest/").Core())} {
+		if _, err := c.Delete(context.Background(), 81); err == nil || !strings.Contains(err.Error(), "REST 3.0") {
+			t.Fatalf("Delete error = %v", err)
+		}
 	}
 }

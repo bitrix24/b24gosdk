@@ -77,15 +77,24 @@ func (c *Client) Update(ctx context.Context, params UpdateParams, opts ...b24.Ca
 	putField(fields, "responsibleId", params.ResponsibleID)
 
 	wire := b24.Params{"id": params.ID, "fields": fields}
+	return c.callSuccess(ctx, method, wire, opts...)
+}
+
+// Delete calls tasks.task.delete on REST 3.0 and returns the server's success flag.
+func (c *Client) Delete(ctx context.Context, id b24.ID, opts ...b24.CallOption) (bool, error) {
+	return c.callSuccess(ctx, "tasks.task.delete", b24.Params{"id": id}, opts...)
+}
+
+func (c *Client) callSuccess(ctx context.Context, method string, wire b24.Params, opts ...b24.CallOption) (bool, error) {
 	raw, err := c.call(ctx, method, wire, "result", b24.KindBool, opts...)
 	if err != nil {
 		return false, err
 	}
-	var updated bool
-	if err := json.Unmarshal(raw, &updated); err != nil {
+	var success bool
+	if err := json.Unmarshal(raw, &success); err != nil {
 		return false, fmt.Errorf("b24gosdk: %s: decode success flag: %w", method, err)
 	}
-	return updated, nil
+	return success, nil
 }
 
 func (f TaskFields) params() b24.Params {

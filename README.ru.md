@@ -112,11 +112,11 @@ client.SetAccessToken(resp.AccessToken)
 
 | Пакет | Методы REST | Адрес |
 | --- | --- | --- |
-| `user` | `profile`, `user.current`, `user.get` | `/rest/` |
+| `user` | `profile`, `user.current`, `user.get`, `user.admin`, `user.fields` | `/rest/` |
 | `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
 | `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update` | `/rest/api/` |
 | `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update` | `/rest/api/` |
-| `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update`, `tasks.task.delete` | `/rest/api/` |
 
 ```go
 import (

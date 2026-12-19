@@ -178,3 +178,32 @@ func decodeObject(method string, raw json.RawMessage, value any) error {
 	}
 	return nil
 }
+
+// Admin reports whether the current user can manage application settings
+// (user.admin). This is not a general permission check for other methods.
+func (c *Client) Admin(ctx context.Context, opts ...b24.CallOption) (bool, error) {
+	const method = "user.admin"
+	res, err := c.call(ctx, method, nil, opts...)
+	if err != nil {
+		return false, err
+	}
+	var admin *bool
+	if err := json.Unmarshal(res.Result, &admin); err != nil || admin == nil {
+		return false, fmt.Errorf("b24gosdk: %s: expected a boolean in result", method)
+	}
+	return *admin, nil
+}
+
+// Fields calls user.fields and returns field names mapped to their localized labels.
+func (c *Client) Fields(ctx context.Context, opts ...b24.CallOption) (map[string]string, error) {
+	const method = "user.fields"
+	res, err := c.call(ctx, method, nil, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var labels map[string]string
+	if err := decodeObject(method, res.Result, &labels); err != nil {
+		return nil, err
+	}
+	return labels, nil
+}

@@ -17,6 +17,11 @@ version numbering follows [semver](https://semver.org/).
 - Typed REST 3.0 get, list, add and update methods for CRM contacts and
   companies, and typed task creation and updates. Request types can represent
   partial updates, including explicit empty values where the API permits them.
+- `user.Client.Admin` checks whether the current user can manage application
+  settings (`user.admin`). `user.Client.Fields` returns localized field labels
+  (`user.fields`). Both use the classic REST endpoint.
+- `tasks.Client.Delete` calls `tasks.task.delete` on REST 3.0 and returns the
+  success flag. An absent flag is an error.
 
 ### Security
 
