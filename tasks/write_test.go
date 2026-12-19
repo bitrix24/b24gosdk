@@ -49,16 +49,43 @@ func TestAdd(t *testing.T) {
 	}
 }
 
-func TestAddRejectsResultWithoutID(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"result":{"item":{"title":"New task"}}}`)
+func TestAddRejectsUnsetOrNegativeID(t *testing.T) {
+	for _, item := range []string{`{}`, `{"id":null}`, `{"id":""}`, `{"id":0}`, `{"id":"-1"}`} {
+		t.Run(item, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"result":{"item":`+item+`}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			client := tasks.New(b24.NewClient(srv.URL + "/rest/api/").Core())
+			task, err := client.Add(context.Background(), tasks.AddParams{Title: "New task", CreatorID: 1, ResponsibleID: 2})
+			if task != nil || err == nil || !strings.Contains(err.Error(), "result.item.id") {
+				t.Fatalf("Add = %v, %v, want positive ID error", task, err)
+			}
+		})
+	}
+}
+
+func TestUpdateTypedFieldsOverrideExtra(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkRequest(t, r, "/rest/api/tasks.task.update",
+			`{"auth":"test-token","id":81,"fields":{"title":"Reassigned","responsibleId":42,"parentId":null,"status":"pending"}}`)
+		io.WriteString(w, `{"result":{"result":true}}`)
 	}))
 	t.Cleanup(srv.Close)
 
-	client := tasks.New(b24.NewClient(srv.URL + "/rest/api/").Core())
-	task, err := client.Add(context.Background(), tasks.AddParams{Title: "New task", CreatorID: 1, ResponsibleID: 2})
-	if task != nil || err == nil || !strings.Contains(err.Error(), "result.item.id") {
-		t.Fatalf("Add = %v, %v, want missing ID error", task, err)
+	title, responsible := "Reassigned", b24.ID(42)
+	extra := b24.Params{"title": "Old", "responsibleId": 29, "parentId": nil, "status": "pending"}
+	client := tasks.New(b24.NewOAuthClient(srv.URL+"/rest/api/", "test-token").Core())
+	updated, err := client.Update(context.Background(), tasks.UpdateParams{
+		ID: 81, Title: &title, ResponsibleID: &responsible,
+		Fields: tasks.TaskFields{Extra: extra},
+	})
+	if err != nil || !updated {
+		t.Fatalf("Update = %v, %v", updated, err)
+	}
+	if extra["title"] != "Old" || extra["responsibleId"] != 29 {
+		t.Fatalf("caller fields mutated: %+v", extra)
 	}
 }
 
