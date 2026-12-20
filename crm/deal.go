@@ -76,6 +76,19 @@ type DealAddParams struct {
 	Fields       b24.Params
 }
 
+// DealUpdateParams identifies a deal and the fields to change. Non-nil typed
+// fields override matching keys in Fields, including zero values and false.
+// Use Fields for additional fields and explicit nulls where supported.
+type DealUpdateParams struct {
+	ID           b24.ID
+	Title        *string
+	CategoryID   *b24.ID
+	StageID      *string
+	AssignedByID *b24.ID
+	Opened       *bool
+	Fields       b24.Params
+}
+
 // DealGet retrieves a deal using crm.deal.get on REST 3.0.
 func (c *Client) DealGet(ctx context.Context, params DealGetParams, opts ...b24.CallOption) (*Deal, error) {
 	return getItem[Deal](ctx, c, "crm.deal.get", params.ID, params.Select, opts...)
@@ -90,6 +103,20 @@ func (c *Client) DealList(ctx context.Context, params DealListParams, opts ...b2
 
 // DealAdd creates a deal using crm.deal.add on REST 3.0 and returns its ID.
 func (c *Client) DealAdd(ctx context.Context, params DealAddParams, opts ...b24.CallOption) (b24.ID, error) {
+	return addItem(ctx, c, "crm.deal.add", params.values(), opts...)
+}
+
+// DealUpdate updates a deal using crm.deal.update on REST 3.0. The success
+// flag confirms execution, including when no field value changed.
+func (c *Client) DealUpdate(ctx context.Context, params DealUpdateParams, opts ...b24.CallOption) (bool, error) {
+	fields := DealAddParams{
+		Title: params.Title, CategoryID: params.CategoryID, StageID: params.StageID,
+		AssignedByID: params.AssignedByID, Opened: params.Opened, Fields: params.Fields,
+	}
+	return updateItem(ctx, c, "crm.deal.update", params.ID, fields.values(), opts...)
+}
+
+func (params DealAddParams) values() b24.Params {
 	fields := copyFields(params.Fields)
 	if params.Title != nil {
 		fields["title"] = *params.Title
@@ -106,5 +133,5 @@ func (c *Client) DealAdd(ctx context.Context, params DealAddParams, opts ...b24.
 	if params.Opened != nil {
 		fields["opened"] = *params.Opened
 	}
-	return addItem(ctx, c, "crm.deal.add", fields, opts...)
+	return fields
 }

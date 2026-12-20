@@ -81,10 +81,14 @@ func addItem(ctx context.Context, c *Client, method string, fields b24.Params, o
 }
 
 func updateItem(ctx context.Context, c *Client, method string, id b24.ID, fields b24.Params, opts ...b24.CallOption) (bool, error) {
+	return c.callBool(ctx, method, b24.Params{"id": id, "fields": fields}, opts...)
+}
+
+func (c *Client) callBool(ctx context.Context, method string, params b24.Params, opts ...b24.CallOption) (bool, error) {
 	var result struct {
 		Result *bool `json:"result"`
 	}
-	if err := c.call(ctx, method, b24.Params{"id": id, "fields": fields}, &result, opts...); err != nil {
+	if err := c.call(ctx, method, params, &result, opts...); err != nil {
 		return false, err
 	}
 	if result.Result == nil {

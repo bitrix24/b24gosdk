@@ -182,3 +182,22 @@ func TestDealNilUnmarshal(t *testing.T) {
 		t.Fatal("nil deal receiver accepted")
 	}
 }
+
+func TestDealUpdate(t *testing.T) {
+	srv := crmServer(t, func(r *http.Request) {
+		checkCRMRequest(t, r, "/rest/api/crm.deal.update", `{"auth":"token","fields":{"UF_CRM_12":null,"categoryId":0,"opened":false,"stageId":"NEW","title":"Updated"},"id":42}`)
+	}, `{"result":{"result":true}}`)
+	client := crm.New(b24.NewOAuthClient(srv.URL+"/rest/api/", "token").Core())
+	title, stage, category, opened := "Updated", "NEW", b24.ID(0), false
+	fields := b24.Params{"UF_CRM_12": nil, "opened": true}
+	before := maps.Clone(fields)
+	ok, err := client.DealUpdate(context.Background(), crm.DealUpdateParams{
+		ID: 42, Title: &title, CategoryID: &category, StageID: &stage, Opened: &opened, Fields: fields,
+	})
+	if err != nil || !ok {
+		t.Fatalf("DealUpdate = %v, %v", ok, err)
+	}
+	if !maps.Equal(fields, before) {
+		t.Fatalf("caller fields mutated: %v", fields)
+	}
+}
