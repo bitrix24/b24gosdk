@@ -7,6 +7,8 @@ version numbering follows [semver](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-20
+
 ### Security
 
 - **`VerifyAppRequest` and `VerifyAppAuth` — forged application requests are no
