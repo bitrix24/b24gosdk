@@ -23,6 +23,8 @@ version numbering follows [semver](https://semver.org/).
 - `tasks.Client.Delete` calls `tasks.task.delete` on REST 3.0 and returns the
   success flag. An absent flag is an error.
 
+## [0.2.1] — 2026-12-20
+
 ### Security
 
 - **`VerifyAppRequest` and `VerifyAppAuth` — forged application requests are no
