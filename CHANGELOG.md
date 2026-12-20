@@ -22,6 +22,10 @@ version numbering follows [semver](https://semver.org/).
   (`user.fields`). Both use the classic REST endpoint.
 - `tasks.Client.Delete` calls `tasks.task.delete` on REST 3.0 and returns the
   success flag. An absent flag is an error.
+- Typed REST 3.0 methods for lead creation, retrieval, listing and updates,
+  deal updates, and deletion of leads, deals, contacts and companies.
+  Each of these four CRM entities also has a field.list method for reading
+  portal-specific field metadata, including custom fields.
 
 ## [0.2.1] — 2026-12-20
 

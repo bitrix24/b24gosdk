@@ -117,9 +117,10 @@ authorization.
 | Package | REST methods | Endpoint |
 | --- | --- | --- |
 | `user` | `profile`, `user.current`, `user.get`, `user.admin`, `user.fields` | `/rest/` |
-| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
-| `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update` | `/rest/api/` |
-| `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update` | `/rest/api/` |
+| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add`, `crm.deal.update`, `crm.deal.delete`, `crm.deal.field.list` | `/rest/api/` |
+| `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update`, `crm.contact.delete`, `crm.contact.field.list` | `/rest/api/` |
+| `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update`, `crm.company.delete`, `crm.company.field.list` | `/rest/api/` |
+| `crm` | `crm.lead.get`, `crm.lead.list`, `crm.lead.add`, `crm.lead.update`, `crm.lead.delete`, `crm.lead.field.list` | `/rest/api/` |
 | `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update`, `tasks.task.delete` | `/rest/api/` |
 
 ```go
