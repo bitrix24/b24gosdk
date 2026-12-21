@@ -137,8 +137,9 @@ rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
 Поле `Raw` в данных пользователей, CRM и задач сохраняет поля ответа
 за пределами Go-структуры, включая пользовательские поля и связанные объекты.
 `user.Client.Get` возвращает `Next` и `Total`, если они есть в ответе сервера.
-Списки REST 3.0 возвращают одну страницу. Следующие страницы запрашивайте
-через `Pagination`. Примеры адресов есть в разделе [REST API 3.0](#rest-api-30).
+Для списков записей CRM и задач REST 3.0 используйте `Pagination`.
+Методы CRM `field.list` возвращают все описания полей за один вызов
+и не поддерживают пагинацию. Примеры адресов есть в разделе [REST API 3.0](#rest-api-30).
 
 ## Универсальный вызов
 
@@ -254,11 +255,11 @@ default:
 Форма читается по ведущему токену и **не валидируется** — валидатор это
 следующий `Unmarshal`, он сообщит о битом JSON с позицией.
 
-### Телефоны и почта (`crm_multifield`)
+### Телефоны и почта
 
-CRM хранит их списком строк, и набор ключей в строке решает, что произойдёт.
-Строки, которые вы не упомянули, остаются как были, поэтому удаление должно быть
-явным:
+**Классический REST (`/rest/`).** В `crm_multifield` строка без `ID` добавляет
+значение. Если повторно передать существующий номер без `ID`, появится дубль.
+Остальные строки сохраняются. Для удаления укажите `ID` явно.
 
 ```go
 "PHONE": []map[string]any{
@@ -268,8 +269,55 @@ CRM хранит их списком строк, и набор ключей в �
 }
 ```
 
-Строка без `ID` всегда **добавляет**: повторно отправленный существующий телефон
-без его `ID` создаст дубль, а не обновит запись.
+**REST 3.0 (`/rest/api/`). Переданный массив заменяет весь список.**
+Если отправить один номер, остальные номера будут удалены. В типизированных
+методах оставьте `Phone` или `Email` равным `nil`, чтобы не менять список.
+Пустой срез `[]crm.FieldValueInput{}` очистит его. Функции `Multifield*`
+предназначены только для классического REST.
+
+Чтобы изменить один номер, прочитайте все телефоны, найдите строку по ID
+и отправьте полный список с сохранением типов. Пример использует пакеты
+`context`, `errors`, `strings`, SDK с именем `b24` и пакет `crm`.
+Чтение и запись выполняются отдельно. Если несколько процессов меняют
+телефоны одного контакта, согласуйте запись, чтобы не затереть чужие изменения.
+
+```go
+func changePhone(ctx context.Context, c *crm.Client, contactID, rowID b24.ID, number string) error {
+	if rowID <= 0 || strings.TrimSpace(number) == "" {
+		return errors.New("missing phone ID or number")
+	}
+	contact, err := c.ContactGet(ctx, crm.ContactGetParams{
+		ID: contactID, Select: []string{"phone"},
+	})
+	if err != nil {
+		return err
+	}
+	var phones []crm.FieldValueInput
+	found := false
+	for _, row := range contact.Phone {
+		if row.ID == rowID {
+			row.Value = number
+			found = true
+		}
+		phones = append(phones, crm.FieldValueInput{
+			Value: row.Value, ValueTypeID: row.ValueTypeID,
+		})
+	}
+	if !found {
+		return errors.New("phone not found")
+	}
+	ok, err := c.ContactUpdate(ctx, crm.ContactUpdateParams{
+		ID: contactID, Fields: crm.ContactFields{Phone: phones},
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("contact update failed")
+	}
+	return nil
+}
+```
 
 ### Обход списка
 
@@ -671,6 +719,9 @@ res, err := client.Core().Call(ctx, "tasks.task.list", b24.Params{
 
 ### Что на v3 работает
 
+В декабре 2026 года на облачном портале проверили типизированные методы CRM
+и задач REST 3.0 через OAuth и входящий вебхук.
+
 Проверено на живом портале (Битрикс24 облачный, август 2026):
 
 - **`Call`, `CallJSON`** — да. Конверт успешного ответа у v3 тот же, что у v1,
@@ -724,8 +775,6 @@ res, err := client.Core().Call(ctx, "tasks.task.list", b24.Params{
   ```
 
 - **`CallMultipart`** — не проверялось. v3 заявляет только JSON-тело.
-- **OAuth-авторизация на v3** — не проверялась: прогон шёл на вебхуке. Токен
-  уходит в теле, как и на v1, так что работать должно, но замера нет.
 
 ### Список методов v3 — мимо SDK
 
