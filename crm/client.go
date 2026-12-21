@@ -85,16 +85,19 @@ func updateItem(ctx context.Context, c *Client, method string, id b24.ID, fields
 }
 
 func (c *Client) callBool(ctx context.Context, method string, params b24.Params, opts ...b24.CallOption) (bool, error) {
-	var result struct {
-		Result *bool `json:"result"`
-	}
+	var result json.RawMessage
 	if err := c.call(ctx, method, params, &result, opts...); err != nil {
 		return false, err
 	}
-	if result.Result == nil {
-		return false, fmt.Errorf("b24gosdk: %s: missing result.result", method)
+	raw, ok := b24.Unwrap(result, "result")
+	if !ok || b24.Result(raw).Kind() != b24.KindBool {
+		return false, fmt.Errorf("b24gosdk: %s: expected a boolean at result.result", method)
 	}
-	return *result.Result, nil
+	var success bool
+	if err := json.Unmarshal(raw, &success); err != nil {
+		return false, fmt.Errorf("b24gosdk: %s: decode result.result: %w", method, err)
+	}
+	return success, nil
 }
 
 func decodeItem(data []byte, into any) error {

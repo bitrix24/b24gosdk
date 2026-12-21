@@ -64,7 +64,7 @@ func TestFieldMetadata(t *testing.T) {
 }
 
 func TestFieldListInvalidResponse(t *testing.T) {
-	for _, response := range []string{`{"result":{}}`, `{"result":{"items":null}}`, `{"result":{"items":[null]}}`, `{"result":{"items":[{"editable":"Y"}]}}`} {
+	for _, response := range []string{`{"result":{}}`, `{"result":{"items":null}}`, `{"result":{"items":[null]}}`, `{"result":{"items":[[]]}}`, `{"result":{"items":[{"editable":"Y"}]}}`} {
 		srv := crmServer(t, func(r *http.Request) {
 			checkCRMRequest(t, r, "/rest/api/1/tok/crm.contact.field.list", `{"select":[]}`)
 		}, response)

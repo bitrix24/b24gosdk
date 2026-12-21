@@ -42,6 +42,8 @@ func TestCRMDeleteRequiresNestedBool(t *testing.T) {
 		valid bool
 	}{
 		{`{"result":{"result":false}}`, true},
+		{`{"result":{"result":false,"RESULT":true}}`, true},
+		{`{"result":{"RESULT":true}}`, false},
 		{`{"result":true}`, false},
 		{`{"result":{"result":null}}`, false},
 		{`{"result":{"result":"true"}}`, false},

@@ -9,7 +9,8 @@ import (
 )
 
 // FieldListParams selects metadata properties (for example, name and type)
-// for every field. An omitted or empty Select requests all properties.
+// for every field. CRM field.list does not support pagination.
+// An omitted or empty Select requests all properties.
 type FieldListParams struct {
 	Select []string
 }
@@ -43,9 +44,12 @@ func (f *Field) UnmarshalJSON(data []byte) error {
 	if f == nil {
 		return errors.New("b24gosdk: cannot decode a nil field")
 	}
+	if b24.Result(data).Kind() != b24.KindObject {
+		return errors.New("b24gosdk: expected a CRM field object")
+	}
 	type field Field
 	var decoded field
-	if err := decodeItem(data, &decoded); err != nil {
+	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	decoded.Raw = append(json.RawMessage(nil), data...)
