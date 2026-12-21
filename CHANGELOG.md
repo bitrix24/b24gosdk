@@ -14,6 +14,20 @@ version numbering follows [semver](https://semver.org/).
   `crm.deal.add`), and tasks (`tasks.task.get`, `tasks.task.list`).
   The CRM and task methods use REST 3.0 and share list parameters through
   the `restv3` package. All typed clients reuse the existing `Core`.
+- Typed REST 3.0 get, list, add and update methods for CRM contacts and
+  companies, and typed task creation and updates. Request types can represent
+  partial updates, including explicit empty values where the API permits them.
+- `user.Client.Admin` checks whether the current user can manage application
+  settings (`user.admin`). `user.Client.Fields` returns localized field labels
+  (`user.fields`). Both use the classic REST endpoint.
+- `tasks.Client.Delete` calls `tasks.task.delete` on REST 3.0 and returns the
+  success flag. An absent flag is an error.
+- Typed REST 3.0 methods for lead creation, retrieval, listing and updates,
+  deal updates, and deletion of leads, deals, contacts and companies.
+  Each of these four CRM entities also has a field.list method for reading
+  portal-specific field metadata, including custom fields.
+
+## [0.2.1] — 2026-12-20
 
 ### Security
 

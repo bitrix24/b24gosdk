@@ -10,10 +10,13 @@ writing code. Full API docs with examples: `go doc github.com/bitrix24/b24gosdk`
 
 ## Choose a typed method or call by name
 
-Use `user.New(client.Core())` for `profile`, `user.current`, and `user.get`
-on `/rest/` URLs. Use `crm.New(client.Core())` for CRM deal get, list and add,
-and `tasks.New(client.Core())` for task get and list on REST 3.0 `/rest/api/`
-URLs. For other methods, pass the documented name and parameters to `Core.Call`.
+Use `user.New(client.Core())` for `profile`, `user.current`, `user.get`, `user.admin`,
+and `user.fields` on `/rest/` URLs. Use `crm.New(client.Core())` for deals,
+contacts, companies and leads. Each supports get, list, add, update, delete
+and field.list. Use `tasks.New(client.Core())`
+for task get, list, add, update and delete. The CRM and task clients use REST 3.0
+`/rest/api/` URLs. For other methods, pass the documented name and parameters
+to `Core.Call`.
 Check the endpoint version, since same-named methods can have different contracts.
 
 - Do NOT guess. It is `crm.deal.add`, not `crm.deals.create`.
@@ -174,7 +177,7 @@ an error anywhere. It decodes a result that IS the id (`crm.deal.add`); a wrappe
 one (`crm.item.add` → `{"item":{"id":…}}`) or a `true` from an update is reported
 as a gap, not turned into a plausible 0.
 
-Phones and emails (`crm_multifield`):
+Classic REST (/rest/) only: phones and emails (`crm_multifield`):
 
     "PHONE": []map[string]any{
         b24.MultifieldAdd("+7 900 000-00-00", "MOBILE"), // no ID -> ADDS
@@ -233,7 +236,8 @@ Verified against a live portal:
 - `Pages` / `Scan`: DO NOT WORK, and refuse with `ErrV3WalkUnsupported`. v3 has
   no cursor — it ignores `start` and returns no `next`/`total`. Page with
   `pagination` {`page`, `limit`, `offset`} through `Call` yourself, and stop when
-  a page comes back empty.
+  a page comes back empty. CRM `field.list` does not support pagination.
+  Request it once to get all field definitions.
 - `Batch` / `CallBatch`: DO NOT WORK, and refuse with `ErrV3BatchUnsupported`.
   v3's batch is a different protocol — commands at the top level of the body as
   `{"method": …, "query": {…}}`, reply a POSITIONAL ARRAY with the command ids
@@ -246,7 +250,8 @@ Verified against a live portal:
 - `documentation` (the OpenAPI list of v3 methods): do NOT fetch it through the
   SDK. It answers with the document itself, with no `{"result": …}` envelope, so
   `Call` returns `Result == nil` AND no error. Use a plain `http.Get`.
-- OAuth on v3 and `CallMultipart` on v3: untested. Do not claim they work.
+- Typed CRM and task calls on v3 passed live checks with OAuth and webhook
+  authentication. `CallMultipart` on v3 remains untested.
 
 v3 error codes are their own strings, not the v1 ones. One is folded so that
 existing code keeps matching — `errors.Is(err, b24.ErrMethodNotFound)` is true
@@ -294,9 +299,14 @@ whole batch would re-execute what already committed:
 `res.Executed(id)` tells "ran and failed" from "never ran because Halt stopped
 the batch earlier".
 
-**A row without `ID` in a multifield list ADDS.** Re-sending an existing phone
-without its `ID` appends a duplicate. Rows you do not mention are left alone, so
-deleting requires an explicit `MultifieldDelete`.
+**Classic REST only:** A multifield row without an ID adds a value, even
+a duplicate. Omitted rows stay unchanged. Use `MultifieldDelete` to remove one.
+
+**REST 3.0:** Supplying `phone` or `email` replaces that entire list. Omit the
+field (nil slice) to preserve it. An empty slice clears it. Never use classic
+`Multifield*` helpers here. To change one phone, read all phone rows, update
+the matching ID, then send all values and value types as `crm.FieldValueInput`.
+Skip the write if the target is missing. See `changePhone` in README.md.
 
 **`Ref` returns an error for a reason.** A malformed placeholder does NOT fail
 server-side: the walk stops at the last resolved ancestor and substitutes THAT,

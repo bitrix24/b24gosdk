@@ -1,6 +1,6 @@
 package b24gosdk
 
-// crm_multifield is the shape CRM uses for phones, emails, messengers and web
+// In classic REST (/rest/), crm_multifield is the shape CRM uses for phones, emails, messengers and web
 // links: a LIST of rows, each {ID, TYPE_ID, VALUE, VALUE_TYPE}. Which keys a row
 // carries decides what the server does with it, and nothing in the wire format
 // announces that — the same list means "add", "change" or "delete" depending on
@@ -20,7 +20,7 @@ package b24gosdk
 // the call site instead of living in which keys a map literal happens to carry.
 // All three were exercised against a live portal.
 
-// MultifieldAdd builds a crm_multifield row that ADDS a new value.
+// MultifieldAdd builds a classic REST (/rest/) row that ADDS a new value.
 //
 // valueType is the subtype Bitrix24 shows next to the value — "WORK", "MOBILE",
 // "HOME" for phones, "WORK", "HOME" for emails. An empty valueType is omitted,
@@ -46,7 +46,7 @@ func MultifieldAdd(value, valueType string) map[string]any {
 	return row
 }
 
-// MultifieldSet builds a crm_multifield row that CHANGES an existing value.
+// MultifieldSet builds a classic REST (/rest/) row that CHANGES an existing value.
 //
 // id is the row's ID as the portal returned it — read it back from the entity
 // (crm.contact.get answers PHONE as a list of rows carrying ID), never guess it.
@@ -55,7 +55,7 @@ func MultifieldSet(id ID, value string) map[string]any {
 	return map[string]any{"ID": id, "VALUE": value}
 }
 
-// MultifieldDelete builds a crm_multifield row that REMOVES an existing value.
+// MultifieldDelete builds a classic REST (/rest/) row that REMOVES an existing value.
 //
 // Deleting has to be explicit: rows absent from the list are preserved, so a
 // shorter list does not delete anything.

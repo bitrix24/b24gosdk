@@ -116,9 +116,12 @@ authorization.
 
 | Package | REST methods | Endpoint |
 | --- | --- | --- |
-| `user` | `profile`, `user.current`, `user.get` | `/rest/` |
-| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add` | `/rest/api/` |
-| `tasks` | `tasks.task.get`, `tasks.task.list` | `/rest/api/` |
+| `user` | `profile`, `user.current`, `user.get`, `user.admin`, `user.fields` | `/rest/` |
+| `crm` | `crm.deal.get`, `crm.deal.list`, `crm.deal.add`, `crm.deal.update`, `crm.deal.delete`, `crm.deal.field.list` | `/rest/api/` |
+| `crm` | `crm.contact.get`, `crm.contact.list`, `crm.contact.add`, `crm.contact.update`, `crm.contact.delete`, `crm.contact.field.list` | `/rest/api/` |
+| `crm` | `crm.company.get`, `crm.company.list`, `crm.company.add`, `crm.company.update`, `crm.company.delete`, `crm.company.field.list` | `/rest/api/` |
+| `crm` | `crm.lead.get`, `crm.lead.list`, `crm.lead.add`, `crm.lead.update`, `crm.lead.delete`, `crm.lead.field.list` | `/rest/api/` |
+| `tasks` | `tasks.task.get`, `tasks.task.list`, `tasks.task.add`, `tasks.task.update`, `tasks.task.delete` | `/rest/api/` |
 
 ```go
 import (
@@ -135,10 +138,11 @@ rows, err := tasks.New(client.Core()).List(ctx, tasks.ListParams{
 })
 ```
 
-The `Raw` field on user, deal, and task records preserves selected fields
+The `Raw` field on user, CRM, and task records preserves selected fields
 outside the Go struct, including custom fields and related objects.
-`user.Client.Get` returns the server's `Next` and `Total` when provided. REST 3.0
-list methods return one page. Use `Pagination` to fetch subsequent pages.
+`user.Client.Get` returns the server's `Next` and `Total` when provided. Use `Pagination`
+for REST 3.0 CRM record and task lists. CRM `field.list` methods return all
+field definitions in one call and do not support pagination.
 See [REST API 3.0](#rest-api-30) for endpoint examples.
 
 ## The universal call
@@ -257,11 +261,11 @@ scalar the field was reclassified into. The shapes: `KindNull`, `KindBool`,
 The shape is read off the leading token and is **not validated** — the validator
 is the `Unmarshal` that follows, and it reports broken JSON with a position.
 
-### Phones and emails (`crm_multifield`)
+### Phones and emails
 
-CRM stores them as a list of rows, and the set of keys in a row decides what
-happens. Rows you did not mention are left as they were, so deleting has to be
-explicit:
+**Classic REST (`/rest/`).** A `crm_multifield` row without an `ID` adds a value.
+Resending an existing number without its ID creates a duplicate. Omitted rows
+stay unchanged. Delete a row explicitly by ID.
 
 ```go
 "PHONE": []map[string]any{
@@ -271,8 +275,53 @@ explicit:
 }
 ```
 
-A row without an `ID` always **adds**: an existing phone re-sent without its
-`ID` creates a duplicate instead of updating the record.
+**REST 3.0 (`/rest/api/`). A supplied array replaces the entire list.**
+Sending one number removes all other numbers. In typed updates, leave
+`Phone` or `Email` nil to preserve that list. An empty `[]crm.FieldValueInput{}`
+clears it. Use the `Multifield*` helpers only with classic REST.
+
+To change one number, read all phones, find the row by ID and send the full
+list with its value types intact. The example uses `context`, `errors`,
+`strings`, the SDK as `b24` and its `crm` package. The read and write are
+separate calls. Coordinate concurrent edits to avoid overwriting changes.
+
+```go
+func changePhone(ctx context.Context, c *crm.Client, contactID, rowID b24.ID, number string) error {
+	if rowID <= 0 || strings.TrimSpace(number) == "" {
+		return errors.New("missing phone ID or number")
+	}
+	contact, err := c.ContactGet(ctx, crm.ContactGetParams{
+		ID: contactID, Select: []string{"phone"},
+	})
+	if err != nil {
+		return err
+	}
+	var phones []crm.FieldValueInput
+	found := false
+	for _, row := range contact.Phone {
+		if row.ID == rowID {
+			row.Value = number
+			found = true
+		}
+		phones = append(phones, crm.FieldValueInput{
+			Value: row.Value, ValueTypeID: row.ValueTypeID,
+		})
+	}
+	if !found {
+		return errors.New("phone not found")
+	}
+	ok, err := c.ContactUpdate(ctx, crm.ContactUpdateParams{
+		ID: contactID, Fields: crm.ContactFields{Phone: phones},
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("contact update failed")
+	}
+	return nil
+}
+```
 
 ### Walking a list
 
@@ -681,6 +730,9 @@ token still travels in the request body.
 
 ### What works on v3
 
+In December 2026, the typed REST 3.0 CRM and task methods passed live
+checks on a cloud portal with both OAuth and an incoming webhook.
+
 Verified against a live portal (Bitrix24 cloud, August 2026):
 
 - **`Call`, `CallJSON`** — yes. v3's success envelope is the same as v1's, so
@@ -736,9 +788,6 @@ Verified against a live portal (Bitrix24 cloud, August 2026):
   ```
 
 - **`CallMultipart`** — untested. v3 declares a JSON body only.
-- **OAuth authorization on v3** — untested: the run went over a webhook. The
-  token travels in the body, as it does on v1, so it ought to work, but there is
-  no measurement.
 
 ### The list of v3 methods — not through the SDK
 
