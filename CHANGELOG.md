@@ -7,6 +7,8 @@ version numbering follows [semver](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-21
+
 ### Added
 
 - Typed REST methods for profiles and users (`profile`, `user.current`,
