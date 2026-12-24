@@ -145,6 +145,22 @@ for REST 3.0 CRM record and task lists. CRM `field.list` methods return all
 field definitions in one call and do not support pagination.
 See [REST API 3.0](#rest-api-30) for endpoint examples.
 
+### Find leads by city prefix
+
+The [runnable example](crm/lead_example_test.go) uses `crm.LeadListParams`
+with two conditions in `restv3.Filter`. The first limits the search to test
+IDs. The second, `[]any{"address.city", "like", "Бор%"}`, matches Бор and
+Борисоглебск but excludes Сосновый Бор. Only IDs of leads the webhook user
+can read are requested.
+
+Run `go test ./crm -run ExampleClient_LeadList_like -v` from the repository
+root. The example uses a local HTTP server. The earliest SDK version tested
+locally is **v0.3.0**. On a portal, use a REST 3.0 webhook with CRM access
+and replace the sample IDs with your test IDs. The portal must support
+[lead address filters](https://apidocs.bitrix24.com/api-reference/crm/rest-v3/items/crm-entity-list-rest-v3.html).
+For leads, `like` applies only to `address.*`. Using it on `title` returns
+a REST error. Keep the filter in place on every page.
+
 ## The universal call
 
 A method name is a string, so the whole of REST is reachable, not the subset
