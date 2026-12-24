@@ -2,7 +2,12 @@ package crm_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"sync/atomic"
 	"testing"
 
 	b24 "github.com/bitrix24/b24gosdk"
@@ -47,6 +52,91 @@ func TestLeadList(t *testing.T) {
 	}
 	if l := rows[1]; l.ID != 41 || l.Opportunity != nil || l.Opened != nil {
 		t.Errorf("expected nil fields: %+v", l)
+	}
+}
+
+func TestLeadListLikeMasks(t *testing.T) {
+	for _, mask := range []string{"Бор%", "%Бор%", "Б_р", `Бор\%\_`} {
+		t.Run(mask, func(t *testing.T) {
+			srv := crmServer(t, func(r *http.Request) {
+				want := fmt.Sprintf(`{"filter":[["id","in",[11,12,13,14,15]],["address.city","like",%q]],"select":["id"]}`, mask)
+				checkCRMRequest(t, r, "/rest/api/1/tok/crm.lead.list", want)
+			}, `{"result":{"items":[{"id":"11"},{"id":12}]}}`)
+			client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+			rows, err := client.LeadList(context.Background(), crm.LeadListParams{
+				Select: []string{"id"},
+				Filter: restv3.Filter{
+					[]any{"id", "in", []int{11, 12, 13, 14, 15}},
+					[]any{"address.city", "like", mask},
+				},
+			})
+			if err != nil || len(rows) != 2 || rows[0].ID != 11 || rows[1].ID != 12 {
+				t.Fatalf("LeadList = %+v, %v; want IDs 11 and 12", rows, err)
+			}
+		})
+	}
+}
+
+func TestLeadListLikePages(t *testing.T) {
+	paramsFor := func(page int) crm.LeadListParams {
+		return crm.LeadListParams{
+			Select: []string{"id"},
+			Filter: restv3.Filter{
+				[]any{"id", "in", []int{11, 12, 13, 14, 15}},
+				[]any{"address.city", "like", "Бор%"},
+			},
+			Order:      restv3.Order{{Field: "id", Direction: restv3.Asc}},
+			Pagination: &restv3.Pagination{Page: page, Limit: 1},
+		}
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := calls.Add(1)
+		want := fmt.Sprintf(`{"filter":[["id","in",[11,12,13,14,15]],["address.city","like","Бор%%"]],"order":{"id":"ASC"},"pagination":{"page":%d,"limit":1},"select":["id"]}`, page)
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.lead.list", want)
+		fmt.Fprintf(w, `{"result":{"items":[{"id":%d}]}}`, 10+page)
+	}))
+	defer srv.Close()
+	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+	params := paramsFor(1)
+	for page := 1; page <= 2; page++ {
+		params.Pagination.Page = page
+		rows, err := client.LeadList(context.Background(), params)
+		if err != nil || len(rows) != 1 || rows[0].ID != b24.ID(10+page) {
+			t.Fatalf("page %d: LeadList = %+v, %v", page, rows, err)
+		}
+		if !reflect.DeepEqual(params, paramsFor(page)) {
+			t.Fatalf("LeadList modified page %d parameters: %+v", page, params)
+		}
+	}
+}
+
+func TestLeadListLikeInvalidField(t *testing.T) {
+	const code = "BITRIX_REST_V3_EXCEPTION_UNKNOWNFILTEROPERATOREXCEPTION"
+	const message = "Неизвестный оператор фильтра `like`"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		checkCRMRequest(t, r, "/rest/api/1/tok/crm.lead.list", `{"filter":[["id","in",[11,12]],["title","like","Бор%"]],"select":["id"]}`)
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, code, message)
+	}))
+	defer srv.Close()
+	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
+	_, err := client.LeadList(context.Background(), crm.LeadListParams{
+		Select: []string{"id"},
+		Filter: restv3.Filter{
+			[]any{"id", "in", []int{11, 12}},
+			[]any{"title", "like", "Бор%"},
+		},
+	})
+	var apiErr *b24.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != code ||
+		apiErr.Description != message || apiErr.HTTPStatus != http.StatusBadRequest {
+		t.Errorf("LeadList error = %v, want original unknown filter operator error", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("LeadList made %d requests, want one", got)
 	}
 }
 
