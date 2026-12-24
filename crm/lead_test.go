@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -113,12 +112,14 @@ func TestLeadListLikePages(t *testing.T) {
 }
 
 func TestLeadListLikeInvalidField(t *testing.T) {
+	const code = "BITRIX_REST_V3_EXCEPTION_UNKNOWNFILTEROPERATOREXCEPTION"
+	const message = "Неизвестный оператор фильтра `like`"
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		checkCRMRequest(t, r, "/rest/api/1/tok/crm.lead.list", `{"filter":[["id","in",[11,12]],["title","like","Бор%"]],"select":["id"]}`)
 		w.WriteHeader(http.StatusBadRequest)
-		io.WriteString(w, `{"error":{"code":"BITRIX_REST_V3_EXCEPTION_INVALIDFILTEREXCEPTION","message":"Cannot use like on title"}}`)
+		fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, code, message)
 	}))
 	defer srv.Close()
 	client := crm.New(b24.NewClient(srv.URL + "/rest/api/1/tok/").Core())
@@ -130,9 +131,9 @@ func TestLeadListLikeInvalidField(t *testing.T) {
 		},
 	})
 	var apiErr *b24.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != string(b24.CodeV3InvalidFilter) ||
-		apiErr.Description != "Cannot use like on title" || apiErr.HTTPStatus != http.StatusBadRequest {
-		t.Errorf("LeadList error = %v, want original invalid filter error", err)
+	if !errors.As(err, &apiErr) || apiErr.Code != code ||
+		apiErr.Description != message || apiErr.HTTPStatus != http.StatusBadRequest {
+		t.Errorf("LeadList error = %v, want original unknown filter operator error", err)
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("LeadList made %d requests, want one", got)

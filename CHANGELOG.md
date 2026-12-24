@@ -9,7 +9,7 @@ version numbering follows [semver](https://semver.org/).
 
 ### Added
 
-- A runnable example and regression tests for `crm.LeadList` with a REST 3.0
+- A runnable example and regression tests for `crm.Client.LeadList` with a REST 3.0
   `like` filter on the lead's city, supported by the SDK since v0.3.0.
 
 ## [0.3.0] — 2026-12-21
